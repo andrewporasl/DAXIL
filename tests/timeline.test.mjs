@@ -11,6 +11,7 @@ import { friendlyDownloadError, nextClipName, normalizeLink, parseProgressLine, 
 
 const clip = (over = {}) => ({ id: 'c', mediaId: 'a', kind: 'video', track: 0, timelineStart: 0, startSeconds: 0, endSeconds: 2, x: 0, y: 0, scale: 1, opacity: 1, volume: 1, muted: false, ...over })
 const inputs = { a: { index: 0, durationSeconds: 10 }, b: { index: 1, durationSeconds: 5 }, s: { index: 2, durationSeconds: 30 } }
+const sources = { duration: id => inputs[id].durationSeconds, input: c => inputs[c.mediaId].index }
 const media = [
   { id: 'a', kind: 'video', metadata: { audioCodec: 'aac', durationSeconds: 10, fileSizeBytes: 1000 } },
   { id: 'b', kind: 'video', metadata: { audioCodec: 'none', durationSeconds: 5, fileSizeBytes: 500 } },
@@ -25,12 +26,12 @@ test('the graph composites tracks over black in order and mixes every sounding c
     clip({ id: 'pip', mediaId: 'b', track: 1, timelineStart: 1, scale: 0.4, x: 0.5, y: 0.1, opacity: 0.5 }),
     clip({ id: 'music', mediaId: 's', kind: 'audio', timelineStart: 0.5, endSeconds: 3, volume: 0.5 })
   ]
-  const { filters, video, audio, duration } = buildTimelineGraph({ ...base, clips }, id => inputs[id], 1280, 720, 30, 'aac', true, true)
+  const { filters, video, audio, duration } = buildTimelineGraph({ ...base, clips }, sources, 1280, 720, 30, 'aac', true, true)
   assert.equal(duration, 4, 'duration reaches the last video frame, including the gap')
   assert.match(filters[0], /^color=c=black:s=1280x720:r=30:d=4\.000,format=yuv420p\[vbase\]$/)
-  assert.match(filters[1], /^\[0:v\]trim=start=0:end=2,setpts=PTS-STARTPTS\+0\.000\/TB,fps=30,scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720.*\[c0\]$/, 'full-frame clips letterbox')
+  assert.match(filters[1], /^\[0:v\]setpts=PTS-STARTPTS\+0\.000\/TB,fps=30,scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720.*\[c0\]$/, 'full-frame clips letterbox')
   assert.match(filters[2], /^\[vbase\]\[c0\]overlay=x=0:y=0:eof_action=pass:enable='between\(t,0\.000,2\.000\)'\[v0\]$/)
-  assert.match(filters[3], /trim=start=0:end=1,setpts=PTS-STARTPTS\+3\.000\/TB/, 'same-track clips keep time order')
+  assert.match(filters[3], /setpts=PTS-STARTPTS\+3\.000\/TB/, 'same-track clips keep time order')
   assert.match(filters[5], /^\[1:v\].*scale=512:-2,setsar=1,format=yuva420p,colorchannelmixer=aa=0\.500\[c2\]$/, 'V2 comes after both V1 clips')
   assert.match(filters[6], /^\[v1\]\[c2\]overlay=x=640:y=72/)
   assert.equal(video, 'v2')
@@ -44,19 +45,19 @@ test('the graph composites tracks over black in order and mixes every sounding c
 
 test('hidden and muted tracks, mutes and modes are honoured', () => {
   const clips = [clip({ id: 'v1' }), clip({ id: 'top', mediaId: 'b', track: 1, timelineStart: 1, endSeconds: 4 }), clip({ id: 'music', mediaId: 's', kind: 'audio', track: 1, endSeconds: 1 })]
-  const hidden = buildTimelineGraph({ ...base, clips, hiddenVideoTracks: [1] }, id => inputs[id], 640, 360, 30, 'aac', true, true)
+  const hidden = buildTimelineGraph({ ...base, clips, hiddenVideoTracks: [1] }, sources, 640, 360, 30, 'aac', true, true)
   assert.equal(hidden.duration, 2, 'a hidden track does not extend the export')
   assert.equal(hidden.filters.filter(line => /overlay=/.test(line)).length, 1)
-  const mutedTrack = buildTimelineGraph({ ...base, clips, mutedAudioTracks: [1] }, id => inputs[id], 640, 360, 30, 'aac', true, true)
+  const mutedTrack = buildTimelineGraph({ ...base, clips, mutedAudioTracks: [1] }, sources, 640, 360, 30, 'aac', true, true)
   assert.equal(mutedTrack.filters.filter(line => /adelay=/.test(line)).length, 1, 'muted audio track is skipped, V1 sound stays')
-  const mutedClip = buildTimelineGraph({ ...base, clips: [clip({ muted: true })] }, id => inputs[id], 640, 360, 30, 'aac', true, true)
+  const mutedClip = buildTimelineGraph({ ...base, clips: [clip({ muted: true })] }, sources, 640, 360, 30, 'aac', true, true)
   assert.equal(mutedClip.filters.filter(line => /adelay=/.test(line)).length, 0)
-  const audioOnly = buildTimelineGraph({ ...base, clips, mode: 'audio' }, id => inputs[id], 640, 360, 30, 'aac', false, true)
+  const audioOnly = buildTimelineGraph({ ...base, clips, mode: 'audio' }, sources, 640, 360, 30, 'aac', false, true)
   assert.ok(!audioOnly.filters.some(line => /overlay=|color=/.test(line)))
   assert.equal(audioOnly.audio, 'acat')
-  assert.throws(() => buildTimelineGraph({ ...base, clips: [clip({ endSeconds: 11 })] }, id => inputs[id], 640, 360, 30, 'aac', true, true), /invalid source range/)
-  assert.throws(() => buildTimelineGraph({ ...base, clips: [clip({ scale: 1.5 })] }, id => inputs[id], 640, 360, 30, 'aac', true, true), /invalid size/)
-  assert.throws(() => buildTimelineGraph({ ...base, clips: [] }, id => inputs[id], 640, 360, 30, 'aac', true, true), /at least one clip/)
+  assert.throws(() => buildTimelineGraph({ ...base, clips: [clip({ endSeconds: 11 })] }, sources, 640, 360, 30, 'aac', true, true), /invalid source range/)
+  assert.throws(() => buildTimelineGraph({ ...base, clips: [clip({ scale: 1.5 })] }, sources, 640, 360, 30, 'aac', true, true), /invalid size/)
+  assert.throws(() => buildTimelineGraph({ ...base, clips: [] }, sources, 640, 360, 30, 'aac', true, true), /at least one clip/)
 })
 
 test('size plan follows the timeline span and sounding clips', () => {
@@ -198,7 +199,7 @@ test('text clips overlay above every video track and never add sound', () => {
   const text = clip({ id: 'title', mediaId: '', kind: 'text', track: 0, timelineStart: 1, endSeconds: 2, x: 0.5, y: 0.8, text: { content: 'Hi' } })
   const clips = [clip({ id: 'v1' }), clip({ id: 'pip', mediaId: 'b', track: 1, scale: 0.4 }), text]
   const used = []
-  const { filters, video, duration } = buildTimelineGraph({ ...base, clips }, id => inputs[id], 1280, 720, 30, 'aac', true, true, (c, length) => { used.push([c.id, length]); return 7 })
+  const { filters, video, duration } = buildTimelineGraph({ ...base, clips }, sources, 1280, 720, 30, 'aac', true, true, (c, length) => { used.push([c.id, length]); return 7 })
   assert.deepEqual(used, [['title', 2]])
   assert.equal(duration, 3)
   const textLine = filters.findIndex(line => line.startsWith('[7:v]'))
@@ -206,8 +207,8 @@ test('text clips overlay above every video track and never add sound', () => {
   assert.match(filters[textLine + 1], /^\[v1\]\[t0\]overlay=x=0:y=0:eof_action=pass:enable='between\(t,1\.000,3\.000\)'\[vt0\]$/, 'drawn after both video tracks')
   assert.equal(video, 'vt0')
   assert.equal(filters.filter(line => /adelay=/.test(line)).length, 1, 'only the V1 clip has sound')
-  assert.throws(() => buildTimelineGraph({ ...base, clips }, id => inputs[id], 1280, 720, 30, 'aac', true, false), /Text could not be prepared/)
-  const audioOnly = buildTimelineGraph({ ...base, clips: [clip({ id: 'm', mediaId: 's', kind: 'audio' }), text] }, id => inputs[id], 1280, 720, 30, 'aac', false, true)
+  assert.throws(() => buildTimelineGraph({ ...base, clips }, sources, 1280, 720, 30, 'aac', true, false), /Text could not be prepared/)
+  const audioOnly = buildTimelineGraph({ ...base, clips: [clip({ id: 'm', mediaId: 's', kind: 'audio' }), text] }, sources, 1280, 720, 30, 'aac', false, true)
   assert.equal(audioOnly.audio, 'acat', 'sound exports never need the text images')
 })
 
@@ -226,6 +227,79 @@ test('clip exports overlay text images as looped inputs', async () => {
   assert.deepEqual(args.slice(at - 7, at + 1), ['-loop', '1', '-framerate', '30', '-t', '1.500', '-i', 'title.png'])
   assert.match(args[args.indexOf('-filter_complex') + 1], /\[1:v\]scale=1280:720,format=rgba/)
   assert.throws(() => buildClipFFmpegArgs({ ...base, hasAudio: true, outputPath: 'out.mp4', clips: [clip(), text] }, 1000, 10, 1280, 720), /Text could not be prepared/)
+})
+
+test('every cut gets its own pre-seeked input, so one decoder never fans out across cuts', async () => {
+  // Many cuts of one long source used to share one decoded stream. FFmpeg split it per cut and
+  // queued raw frames for every cut still waiting its turn until it ran out of memory.
+  const { buildClipFFmpegArgs } = await import('../main/ffmpeg.ts')
+  const source = [{ ...media[0], metadata: { ...media[0].metadata, filePath: 'a.mp4' } }]
+  const clips = [
+    clip({ id: 'late', startSeconds: 6, endSeconds: 8 }),
+    clip({ id: 'early', timelineStart: 2, startSeconds: 1, endSeconds: 2.5 }),
+    clip({ id: 'mid', timelineStart: 3.5, startSeconds: 4, endSeconds: 5 })
+  ]
+  const args = buildClipFFmpegArgs({ ...base, media: source, hasAudio: true, outputPath: 'out.mp4', clips }, 1000, 10, 1280, 720)
+  const seeks = args.flatMap((arg, at) => arg === '-i' ? [args.slice(at - 5, at + 2).join(' ')] : [])
+  // Picture and sound are separate inputs: the mix reads every cut's sound from the start, the
+  // overlay reads a cut's picture only when the timeline reaches it.
+  assert.deepEqual(seeks, [
+    '-ss 6 -t 2 -an -i a.mp4', '-ss 1 -t 1.5 -an -i a.mp4', '-ss 4 -t 1 -an -i a.mp4',
+    '-ss 6 -t 2 -vn -i a.mp4', '-ss 1 -t 1.5 -vn -i a.mp4', '-ss 4 -t 1 -vn -i a.mp4'
+  ])
+  const graph = args[args.indexOf('-filter_complex') + 1]
+  const reads = graph.match(/\[\d+:[va]\]/g)
+  assert.equal(new Set(reads).size, reads.length, `no input stream feeds two filters: ${reads}`)
+  assert.doesNotMatch(graph, /(^|;)\[\d+:v\]trim=/, 'the input seek already cut the range')
+  const noisy = buildClipFFmpegArgs({ ...base, media: source, hasAudio: true, outputPath: 'out.mp4', clips: [clip({ startSeconds: 0.1 + 0.2 - 0.3, endSeconds: 0.1 + 0.2 })] }, 1000, 10, 1280, 720)
+  assert.deepEqual(noisy.slice(noisy.indexOf('-ss'), noisy.indexOf('-ss') + 4), ['-ss', '0', '-t', '0.3'], 'float noise never reaches FFmpeg as 5.55e-17')
+})
+
+test('with many cuts each picture decoder gets two threads; a lone clip keeps the default', async () => {
+  // Every open decoder holds about one frame per thread even while its cut waits its turn
+  // (about 145 MB per 1080p cut on 16 cores). Only the cuts under the playhead are decoding.
+  const { buildClipFFmpegArgs } = await import('../main/ffmpeg.ts')
+  const source = [{ ...media[0], metadata: { ...media[0].metadata, filePath: 'a.mp4' } }]
+  const build = clips => buildClipFFmpegArgs({ ...base, media: source, hasAudio: true, outputPath: 'out.mp4', clips }, 1000, 10, 1280, 720)
+  const inputOptions = args => args.flatMap((arg, at) => arg === '-i' ? [args.slice(Math.max(0, args.lastIndexOf('-i', at - 1) + 2), at).join(' ')] : [])
+  const many = inputOptions(build([0, 1, 2].map(i => clip({ id: 'c' + i, timelineStart: i * 2, startSeconds: i * 2, endSeconds: i * 2 + 2 }))))
+  assert.deepEqual(many.slice(0, 3), ['-threads 2 -ss 0 -t 2 -an', '-threads 2 -ss 2 -t 2 -an', '-threads 2 -ss 4 -t 2 -an'])
+  assert.ok(many.slice(3).every(options => !options.includes('-threads')), `sound decoders are cheap and untouched: ${many}`)
+  assert.ok(inputOptions(build([clip()])).every(options => !options.includes('-threads')), 'one clip decodes at full speed')
+})
+
+test('real export: cuts of one source land in timeline order, not source order', async () => {
+  const ffmpeg = (await import('ffmpeg-static')).default
+  const ffprobe = (await import('ffprobe-static')).default.path
+  const { runFFmpeg } = await import('../main/ffmpeg.ts')
+  const { readMetadata } = await import('../main/ffprobe.ts')
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'daxil cuts '))
+  const run = args => { const result = spawnSync(ffmpeg, ['-v', 'error', '-y', ...args], { maxBuffer: 16 * 1024 * 1024 }); assert.equal(result.status, 0, result.stderr.toString()); return result.stdout }
+  try {
+    // Source: red for 0–2 s, blue for 2–4 s, green for 4–6 s; tone only during the blue part.
+    const source = path.join(work, 'rgb.mp4')
+    run(['-f', 'lavfi', '-i', 'color=c=red:s=64x36:r=30:d=2', '-f', 'lavfi', '-i', 'color=c=blue:s=64x36:r=30:d=2', '-f', 'lavfi', '-i', 'color=c=green:s=64x36:r=30:d=2',
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=2', '-f', 'lavfi', '-i', 'sine=frequency=600:duration=2:sample_rate=48000', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=2',
+      '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0[v];[4:a]aformat=channel_layouts=stereo[t];[3:a][t][5:a]concat=n=3:v=0:a=1[a]', '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-g', '60', '-c:a', 'aac', source])
+    const media = [{ id: 's', kind: 'video', metadata: await readMetadata(source, ffprobe) }]
+    const clips = [
+      clip({ id: 'green', mediaId: 's', startSeconds: 4.5, endSeconds: 5.5 }),               // 0–1 s
+      clip({ id: 'red', mediaId: 's', timelineStart: 1, startSeconds: 0.5, endSeconds: 1.5 }),   // 1–2 s
+      clip({ id: 'blue', mediaId: 's', timelineStart: 2, startSeconds: 2.5, endSeconds: 3.5 })   // 2–3 s, with tone
+    ]
+    const outputPath = path.join(work, 'cuts.mp4')
+    await runFFmpeg({ ...base, inputPath: source, outputDir: work, outputPath, media, hasAudio: true, project: { width: 64, height: 36, fps: 30 }, clips }, 1000, 6, 64, 36, ffmpeg, () => {})
+    const out = await readMetadata(outputPath, ffprobe)
+    assert.ok(Math.abs(out.durationSeconds - 3) < 0.15, `three 1 s cuts: ${out.durationSeconds}`)
+    const pixel = time => { const frame = run(['-ss', String(time), '-i', outputPath, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']); const o = (18 * 64 + 32) * 3; return [frame[o], frame[o + 1], frame[o + 2]] }
+    const [g, r, b] = [pixel(0.5), pixel(1.5), pixel(2.5)]
+    assert.ok(g[1] > 100 && g[0] < 80, `green first: ${g}`)
+    assert.ok(r[0] > 150 && r[2] < 80, `red second: ${r}`)
+    assert.ok(b[2] > 150 && b[0] < 80, `blue third: ${b}`)
+    const rms = at => { const pcm = run(['-ss', String(at), '-i', outputPath, '-t', '0.2', '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', '-']); let sum = 0; for (let i = 0; i < pcm.length; i += 2) sum += pcm.readInt16LE(i) ** 2; return Math.sqrt(sum / Math.max(1, pcm.length / 2)) }
+    assert.ok(rms(1.4) < 10, 'the red cut is silent')
+    assert.ok(rms(2.4) > 100, 'the blue cut brings its tone')
+  } finally { fs.rmSync(work, { recursive: true, force: true }) }
 })
 
 test('real export: a text image shows only during its clip, and a sound-only timeline makes an MP3', async () => {
@@ -268,9 +342,9 @@ test('clip speed stretches video timestamps and chains atempo for sound', async 
   assert.equal(atempoChain(0.25), 'atempo=0.5,atempo=0.5')
   assert.equal(atempoChain(1.5), 'atempo=1.5')
   const clips = [clip({ id: 'v', endSeconds: 4, speed: 2 }), clip({ id: 'n', timelineStart: 2, startSeconds: 4, endSeconds: 6 })]
-  const { filters, duration } = buildTimelineGraph({ ...base, clips }, id => inputs[id], 1280, 720, 30, 'aac', true, true)
+  const { filters, duration } = buildTimelineGraph({ ...base, clips }, sources, 1280, 720, 30, 'aac', true, true)
   assert.equal(duration, 4, '2 s of fast clip then 2 s at normal speed')
-  assert.match(filters[1], /trim=start=0:end=4,setpts=\(PTS-STARTPTS\)\/2\+0\.000\/TB,fps=30/)
+  assert.match(filters[1], /setpts=\(PTS-STARTPTS\)\/2\+0\.000\/TB,fps=30/)
   assert.match(filters[2], /between\(t,0\.000,2\.000\)/)
   assert.match(filters[3], /setpts=PTS-STARTPTS\+2\.000\/TB/, 'the normal-speed piece is untouched')
   const sound = filters.filter(line => /adelay=/.test(line))
@@ -278,7 +352,7 @@ test('clip speed stretches video timestamps and chains atempo for sound', async 
   assert.doesNotMatch(sound[1], /atempo/)
   const sliced = sliceTimeline(clips, 1, 2)
   assert.deepEqual(sliced.map(c => [c.timelineStart, c.startSeconds, c.endSeconds]), [[0, 2, 4], [1, 4, 5]], 'slices convert timeline time to source time per clip')
-  assert.throws(() => buildTimelineGraph({ ...base, clips: [clip({ speed: 40 })] }, id => inputs[id], 1280, 720, 30, 'aac', true, true), /invalid speed/)
+  assert.throws(() => buildTimelineGraph({ ...base, clips: [clip({ speed: 40 })] }, sources, 1280, 720, 30, 'aac', true, true), /invalid speed/)
 })
 
 test('real export: a 2x piece under a 2x project plays at 4x, the rest at 2x', async () => {

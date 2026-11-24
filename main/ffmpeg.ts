@@ -203,15 +203,26 @@ export function buildClipFFmpegArgs(
   const plan = exportPlan(options, primary)
   if (options.mode === 'audio' && !plan.audio) throw new Error('Add an audio track or choose media with audio before exporting.')
   const rate = options.playbackRate ?? 1
-  const args = ['-y', '-i', options.inputPath]
-  const paths = [options.inputPath]
-  const inputFor = (id: string) => {
-    const asset = options.media?.find(item => item.id === id)
-    if (!asset) throw new Error('A timeline source is missing from the media pool.')
-    const file = asset.metadata.filePath
-    let index = paths.indexOf(file)
-    if (index < 0) { index = paths.length; paths.push(file); args.push('-i', file) }
-    return { index, durationSeconds: asset.metadata.durationSeconds }
+  const args = ['-y']
+  let inputs = 0
+  const asset = (id: string) => {
+    const found = options.media?.find(item => item.id === id)
+    if (!found) throw new Error('A timeline source is missing from the media pool.')
+    return found.metadata
+  }
+  // Every cut opens its own picture decoder, and each holds about one frame per thread even while
+  // its cut waits its turn. Only the cuts under the playhead decode, so two threads each is enough.
+  const hidden = options.hiddenVideoTracks ?? []
+  const manyCuts = clips.filter(clip => clip.kind === 'video' && !hidden.includes(clip.track)).length > 2
+  const sources = {
+    duration: (id: string) => asset(id).durationSeconds,
+    input: (clip: Clip, stream: 'v' | 'a') => {
+      // Rounded so float noise like 5.55e-17 never reaches FFmpeg, which cannot read exponents.
+      const time = (seconds: number) => String(Number(seconds.toFixed(6)))
+      if (stream === 'v' && manyCuts) args.push('-threads', '2')
+      args.push('-ss', time(clip.startSeconds), '-t', time(clip.endSeconds - clip.startSeconds), stream === 'v' ? '-an' : '-vn', '-i', asset(clip.mediaId).filePath)
+      return inputs++
+    }
   }
   const frameWidth = even(options.project?.width || videoWidth || 1280)
   const frameHeight = even(options.project?.height || videoHeight || 720)
@@ -221,9 +232,9 @@ export function buildClipFFmpegArgs(
     const file = options.textImages?.[clip.id]
     if (!file || file.startsWith('data:')) throw new Error('Text could not be prepared for export.')
     args.push('-loop', '1', '-framerate', String(fps), '-t', length.toFixed(3), '-i', file)
-    return paths.push(file) - 1
+    return inputs++
   }
-  const graph = buildTimelineGraph(options, inputFor, frameWidth, frameHeight, fps, primary.audioCodec, options.mode !== 'audio', plan.audio, textInputFor)
+  const graph = buildTimelineGraph(options, sources, frameWidth, frameHeight, fps, primary.audioCodec, options.mode !== 'audio', plan.audio, textInputFor)
   const filters = [...graph.filters]
   const composite = graph.video
   const atempo = buildAtempoChain(rate)
