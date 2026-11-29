@@ -19,9 +19,10 @@ import ResultPanel from './components/ResultPanel'
 import SettingsModal from './components/SettingsModal'
 import PreviewModal, { type VideoPreview } from './components/PreviewModal'
 import Icon from './components/Icon'
-import { clipFromAsset, clipLength, compactTracks, DEFAULT_TEXT_SECONDS, freeTrack, insertAssets, pasteClips, removeMedia, selectClips, splitAt, textClip, timelineEnd, toggleTrack, trackCount, type Placement } from './lib/edit'
+import { clipFromAsset, clipLength, compactTracks, DEFAULT_IMAGE_SECONDS, DEFAULT_TEXT_SECONDS, freeTrack, insertAssets, pasteClips, removeMedia, selectClips, splitAt, textClip, timelineEnd, toggleTrack, trackCount, type Placement } from './lib/edit'
 import { renderTextImages } from './lib/text'
 import { MEDIA_EXTENSIONS } from './lib/timeline'
+import { pasteAction } from './lib/paste'
 import { formatDuration } from './lib/sizeEstimator'
 import { assetName, canPreviewVideo } from './lib/media'
 import { useUpdateStatus } from './lib/updates'
@@ -194,7 +195,7 @@ export default function App() {
   const ensurePreviews = async (assets: MediaAsset[]) => {
     for (const asset of assets) {
       const file = asset.metadata.filePath
-      if (asset.kind !== 'video' || await canPreviewVideo(file)) continue
+      if (asset.kind !== 'video' || asset.metadata.still || await canPreviewVideo(file)) continue
       // A dev session started before an update has the old preload until it restarts.
       if (typeof window.electronAPI.makePreviewProxy !== 'function') { setMetaError(`${assetName(asset)} can't play in the preview yet. Restart DAXIL to finish updating; export still works.`); continue }
       setPreparing(list => [...list, assetName(asset)])
@@ -207,7 +208,7 @@ export default function App() {
   }
   const importPaths = async (paths: string[], placement?: Placement, labels: Record<string, string> = {}, temporary: string[] = []) => {
     const files = [...new Set(paths)].filter(file => MEDIA_EXTENSIONS.test(file))
-    if (!files.length) { if (paths.length) setMetaError('Those files are not a supported video or audio format.'); return [] }
+    if (!files.length) { if (paths.length) setMetaError('Those files are not a supported video, audio or image format.'); return [] }
     setImporting(true)
     setLoadingMeta(true)
     setMetaError(null)
@@ -221,11 +222,13 @@ export default function App() {
         if (existing) { placed.push(existing); continue }
         try {
           const meta = await window.electronAPI.getMetadata(file)
-          if (meta.durationSeconds < 0.1) throw new Error('no playable media')
+          if (meta.durationSeconds < 0.1 && !meta.still) throw new Error('no playable media')
           const kind = meta.width > 0 ? 'video' : 'audio'
-          const thumbnail = kind === 'video' ? (await window.electronAPI.getThumbnails(file, meta.durationSeconds, 1).catch(() => []))[0] : undefined
+          // A picture is its own thumbnail, transparency and all.
+          const thumbnail = meta.still || meta.loops ? `safe-file://video?path=${encodeURIComponent(file)}` : kind === 'video' ? (await window.electronAPI.getThumbnails(file, meta.durationSeconds, 1).catch(() => []))[0] : undefined
           const asset: MediaAsset = { id: crypto.randomUUID(), kind, metadata: meta, thumbnail, name: labels[file], ...(temporary.includes(file) ? { temporary: true } : {}) }
-          if (!currentProject && kind === 'video') currentProject = startProject(meta)
+          // Only a real video sets the frame; a picture or GIF alone (often a logo, sticker or phone photo) gets the 1080p default.
+          if (!currentProject && kind === 'video' && !meta.still && !meta.loops) currentProject = startProject(meta)
           added.push(asset); placed.push(asset)
         } catch { failed.push(file.split(/[\\/]/).pop() ?? file) }
       }
@@ -260,7 +263,7 @@ export default function App() {
     const assets = ids.map(id => media.find(item => item.id === id)).filter((asset): asset is MediaAsset => Boolean(asset))
     if (!assets.length) return
     let currentProject = project
-    if (!currentProject) currentProject = startProject(assets.find(asset => asset.kind === 'video')?.metadata ?? null)
+    if (!currentProject) currentProject = startProject(assets.find(asset => asset.kind === 'video' && !asset.metadata.still && !asset.metadata.loops)?.metadata ?? null)
     const target = placement ?? { kind: assets[0].kind, track: 0, time: timelineEnd(clips) }
     const result = insertAssets(clips, assets, target, () => crypto.randomUUID())
     commit(result.clips)
@@ -381,8 +384,7 @@ export default function App() {
     const paste = (event: ClipboardEvent) => {
       const target = event.target as HTMLElement | null
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
-      const text = event.clipboardData?.getData('text') ?? ''
-      if (/^\s*https?:\/\/\S+/i.test(text)) { event.preventDefault(); void handleLinkAddRef.current(text.trim()) }
+      if (pasteRef.current(event.clipboardData)) event.preventDefault()
     }
     window.addEventListener('paste', paste)
     return () => window.removeEventListener('paste', paste)
@@ -442,17 +444,28 @@ export default function App() {
     setSelectedIds(result.ids)
     if (result.ids[0]) selectionAnchor.current = result.ids[0]
   }
-  const handlePasteKey = () => {
-    const copied = clipboard.current
-    if (!copied) return false
-    // Without our marker on the system clipboard we can't tell what was copied last, so clips win.
-    if (!copied.marked || !navigator.clipboard) { handlePaste(); return true }
-    void navigator.clipboard.readText().then(text => {
-      if (text !== copied.tag && /^\s*https?:\/\/\S+/i.test(text)) void handleLinkAddRef.current(text.trim())
-      else handlePaste()
-    }, () => handlePaste())
+  // Pasted media lands at the playhead on the lowest video track with room, like a dropped file.
+  // Raw pictures (a screenshot, "Copy image") are saved as files first so the project can point at them.
+  const pasteMedia = async (paths: string[], pictures: File[]) => {
+    try {
+      const saved = await Promise.all(pictures.map(async file => window.electronAPI.savePastedImage(new Uint8Array(await file.arrayBuffer()), file.type)))
+      const time = videoCurrentTime
+      await importPaths([...paths, ...saved], { kind: 'video', track: freeTrack(clips, 'video', time, DEFAULT_IMAGE_SECONDS), time })
+    } catch (error) { setMetaError(`Couldn't paste that. ${errorText(error)}`) }
+  }
+  // Ctrl+V anywhere outside a text field: copied clips, a link, copied files, or a picture.
+  const pasteFromClipboard = (data: DataTransfer | null): boolean => {
+    if (isBusy) return false
+    const files = Array.from(data?.files ?? [])
+    const action = pasteAction({ text: data?.getData('text') ?? '', files: files.map(file => ({ path: window.electronAPI.getPathForFile(file) || '', type: file.type })) }, clipboard.current)
+    if (!action) return false
+    if (action.kind === 'clips') handlePaste()
+    else if (action.kind === 'link') requestLink(action.url)
+    else void pasteMedia(action.paths, action.pictures.map(index => files[index]))
     return true
   }
+  const pasteRef = useRef(pasteFromClipboard)
+  pasteRef.current = pasteFromClipboard
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -462,7 +475,6 @@ export default function App() {
       else if ((event.ctrlKey || event.metaKey) && key === 'i') { event.preventDefault(); void handleImportMediaRef.current() }
       else if ((event.ctrlKey || event.metaKey) && key === 'd') { event.preventDefault(); handleDuplicate() }
       else if ((event.ctrlKey || event.metaKey) && (key === 'c' || key === 'x') && selectedIds.length && !window.getSelection()?.toString()) { event.preventDefault(); handleCopy(key === 'x') }
-      else if ((event.ctrlKey || event.metaKey) && key === 'v' && !event.shiftKey) { if (handlePasteKey()) event.preventDefault() }
       else if ((event.ctrlKey || event.metaKey) && key === 'z') { event.preventDefault(); if (event.shiftKey) handleRedo(); else handleUndo() }
       else if ((event.ctrlKey || event.metaKey) && key === 'y') { event.preventDefault(); handleRedo() }
       else if (!event.ctrlKey && !event.metaKey && key === 's') { event.preventDefault(); handleSplit() }
@@ -484,7 +496,7 @@ export default function App() {
   // With nothing to see on the timeline, the only sensible export is sound.
   const audioOnly = soundOnly(clips)
   const effectiveMode: ExportMode = audioOnly ? 'audio' : exportMode
-  const source = media.find(asset => asset.kind === 'video') ?? media.find(asset => clips.some(clip => clip.mediaId === asset.id)) ?? media[0]
+  const source = media.find(asset => asset.kind === 'video' && !asset.metadata.still && !asset.metadata.loops) ?? media.find(asset => clips.some(clip => clip.mediaId === asset.id)) ?? media[0]
   const sourceMeta = project ? projectMetadata(project, source) : null
   const exportOptions: ExportOptions = {
     mode: effectiveMode, inputPath: source?.metadata.filePath ?? '', outputDir, outputFileName: 'export', clips, media, project: project ?? undefined, hiddenVideoTracks, mutedAudioTracks,

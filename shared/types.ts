@@ -12,6 +12,10 @@ export interface VideoMetadata {
   totalBitrate: number
   fileSizeBytes: number
   fps: number
+  // A single picture (PNG, JPG, WebP, BMP): no length of its own, held for as long as its clip lasts.
+  still?: boolean
+  // An animated GIF: a clip stretched past its end replays it from the first frame.
+  loops?: boolean
 }
 
 export interface TrimRange {
@@ -69,6 +73,8 @@ export interface Clip {
   // Playback speed of this clip alone (1 = normal). Its timeline length is the source range divided
   // by it; the project-wide speed still applies on top at export. Missing means 1.
   speed?: number
+  // Video clips (videos, pictures, GIFs): degrees clockwise about the picture's centre. Missing means 0.
+  rotation?: number
   text?: TextStyle
 }
 

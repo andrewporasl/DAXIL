@@ -28,6 +28,7 @@ declare global {
       downloadLink: (url: string) => Promise<DownloadResult>
       cancelDownload: () => Promise<void>
       discardDownloads: (filePaths: string[]) => Promise<number>
+      savePastedImage: (bytes: Uint8Array, type: string) => Promise<string>
       makePreviewProxy: (filePath: string) => Promise<string>
       updateDownloader: () => Promise<string>
       getUpdateStatus: () => Promise<UpdateStatus>

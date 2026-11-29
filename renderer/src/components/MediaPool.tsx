@@ -70,7 +70,7 @@ export default function MediaPool({ media, busy, usage, onImport, onInsert, onRe
       <span className="section-title">Media{media.length > 0 && <small> {media.length}</small>}</span>
       <div className="media-pool-actions">
         {selected.length > 0 && <button className="btn-ghost media-pool-add" onClick={() => onInsert(ordered(selected))} disabled={busy} title="Append the selection to the timeline (Enter)">Add {selected.length > 1 ? `${selected.length} ` : ''}to timeline</button>}
-        <button className="icon-button" onClick={onImport} disabled={busy} title="Import video or audio (Ctrl+I)" aria-label="Import media"><Icon name="plus" size={15} /></button>
+        <button className="icon-button" onClick={onImport} disabled={busy} title="Import video, audio or images (Ctrl+I)" aria-label="Import media"><Icon name="plus" size={15} /></button>
       </div>
     </div>
     {media.length > 0 ? <div className="media-pool-items" role="listbox" aria-multiselectable="true" aria-label="Media">
@@ -89,10 +89,10 @@ export default function MediaPool({ media, busy, usage, onImport, onInsert, onRe
             event.dataTransfer.effectAllowed = 'copy'
           }}
           onDoubleClick={() => onInsert(isSelected ? ordered(selected) : [asset.id])}
-          title={`${assetName(asset)}${asset.name ? ` (${meta.fileName})` : ''}\n${meta.width ? `${meta.width} × ${meta.height} · ${meta.videoCodec} · ` : ''}${formatDuration(meta.durationSeconds)} · ${formatBytes(meta.fileSizeBytes)}${meta.audioCodec && meta.audioCodec !== 'none' ? ` · ${meta.audioCodec}` : ''}\nUsed by ${uses} clip${uses === 1 ? '' : 's'}. Drag to the timeline, double-click to append.`}>
+          title={`${assetName(asset)}${asset.name ? ` (${meta.fileName})` : ''}\n${meta.width ? `${meta.width} × ${meta.height} · ${meta.videoCodec} · ` : ''}${meta.still ? 'Image' : meta.loops ? `GIF, ${formatDuration(meta.durationSeconds)}, replays when stretched` : formatDuration(meta.durationSeconds)} · ${formatBytes(meta.fileSizeBytes)}${meta.audioCodec && meta.audioCodec !== 'none' ? ` · ${meta.audioCodec}` : ''}\nUsed by ${uses} clip${uses === 1 ? '' : 's'}. Drag to the timeline, double-click to append.`}>
           <div className="media-asset-thumb">
-            {asset.thumbnail ? <img src={asset.thumbnail} alt="" draggable={false} /> : <Icon name={asset.kind === 'audio' ? 'music' : 'video'} />}
-            <span className="media-asset-duration">{formatDuration(meta.durationSeconds)}</span>
+            {asset.thumbnail ? <img src={asset.thumbnail} alt="" draggable={false} /> : <Icon name={asset.kind === 'audio' ? 'music' : meta.still || meta.loops ? 'image' : 'video'} />}
+            <span className="media-asset-duration">{meta.still ? 'Image' : meta.loops ? `GIF ${formatDuration(meta.durationSeconds)}` : formatDuration(meta.durationSeconds)}</span>
             <button className="media-asset-add" onClick={event => { event.stopPropagation(); onInsert([asset.id]) }} disabled={busy} aria-label={`Add ${assetName(asset)} to timeline`} title="Append to timeline"><Icon name="plus" size={13} /></button>
             <button className="media-asset-remove" onClick={event => { event.stopPropagation(); remove(isSelected ? selected : [asset.id]) }} disabled={busy} aria-label={`Remove ${assetName(asset)} from pool`} title="Remove from pool (Delete)"><Icon name="x" size={12} /></button>
             {uses > 0 && <span className="media-asset-uses" title={`On the timeline ${uses}×`}>{uses}</span>}

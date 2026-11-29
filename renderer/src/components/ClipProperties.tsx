@@ -1,7 +1,8 @@
 import React from 'react'
 import type { Clip, MediaAsset } from '@shared/types'
 import { clipSpeed, dbToGain, gainToDb, MAX_CLIP_SPEED, MAX_VOLUME_DB, MIN_CLIP_SPEED, MIN_VOLUME_DB } from '@shared/exportPlan'
-import { clipLength } from '../lib/edit'
+import { clipLength, turnClip } from '../lib/edit'
+import { clipRotation, normalizeDegrees } from '@shared/transform'
 import { assetName } from '../lib/media'
 import { formatDuration } from '../lib/sizeEstimator'
 import { Field } from './ToolStrip'
@@ -58,10 +59,10 @@ export default function ClipProperties({ clips, media, selectedIds, projectRate,
     </div>
     {meta && <div className="clip-properties-source">
       {clip.kind === 'video' && <span>{meta.width}×{meta.height}</span>}
-      {clip.kind === 'video' && meta.fps > 0 && <span>{Number(meta.fps.toFixed(2))} fps</span>}
+      {clip.kind === 'video' && !meta.still && !meta.loops && meta.fps > 0 && <span>{Number(meta.fps.toFixed(2))} fps</span>}
       {clip.kind === 'video' && <span>{meta.videoCodec}</span>}
       {hasSound && <span>{meta.audioCodec}</span>}
-      <span>{formatDuration(meta.durationSeconds)} source</span>
+      <span>{meta.still ? 'Still image' : meta.loops ? `${formatDuration(meta.durationSeconds)} GIF, replays` : `${formatDuration(meta.durationSeconds)} source`}</span>
     </div>}
 
     <div className="clip-properties-group">Timing</div>
@@ -84,7 +85,15 @@ export default function ClipProperties({ clips, media, selectedIds, projectRate,
         <Field label="Opacity" value={clip.opacity * 100} min={0} max={100} step={1} suffix="%" onChange={value => update({ opacity: value / 100 })} />
         <Field label="X" value={clip.x * 100} min={-50} max={100} step={1} suffix="%" title="Left edge" onChange={value => update({ x: value / 100 })} />
         <Field label="Y" value={clip.y * 100} min={-50} max={100} step={1} suffix="%" title="Top edge" onChange={value => update({ y: value / 100 })} />
+        <Field label="Rotate" value={clipRotation(clip)} min={-180} max={180} step={1} suffix="°" title="Degrees clockwise" onChange={value => update({ rotation: normalizeDegrees(value) })} />
       </div>
+      <Row label="">
+        <div className="tool-segment" role="group" aria-label="Rotate clip">
+          <button onClick={() => onChange(turnClip(clip, -90))} title="Rotate left 90°">↺ 90°</button>
+          <button onClick={() => onChange(turnClip(clip, 90))} title="Rotate right 90°">↻ 90°</button>
+          <button onClick={() => update({ rotation: 0 })} disabled={!clipRotation(clip)} title="Upright">0°</button>
+        </div>
+      </Row>
     </>}
 
     <div className="clip-properties-group">Sound</div>

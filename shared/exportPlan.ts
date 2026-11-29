@@ -30,7 +30,7 @@ export function timelineSpan(clips: Clip[], hiddenVideoTracks: number[] = []): n
 }
 
 /** Bitrate targets are not predictions: CRF/GIF size depends on the encoded content. */
-export function exportPlan(options: ExportOptions, primary: Pick<VideoMetadata, 'fileSizeBytes' | 'durationSeconds' | 'audioCodec'>) {
+export function exportPlan(options: ExportOptions, primary: Pick<VideoMetadata, 'fileSizeBytes' | 'durationSeconds' | 'audioCodec' | 'still'>) {
   const rate = options.playbackRate ?? 1
   const source = (id?: string) => options.media?.find(asset => asset.id === id)?.metadata ?? primary
   const clips = options.clips ?? []
@@ -41,6 +41,8 @@ export function exportPlan(options: ExportOptions, primary: Pick<VideoMetadata, 
   const sourceBytes = clips.length
     ? clips.filter(clip => clip.kind === 'video').reduce((sum, clip) => {
       const meta = source(clip.mediaId)
+      // A picture has no bitrate to keep a share of; only real video sets the budget.
+      if (meta.still) return sum
       return sum + meta.fileSizeBytes * (clip.endSeconds - clip.startSeconds) / Math.max(meta.durationSeconds, 0.001)
     }, 0)
     : primary.fileSizeBytes * (legacyRange[1] - legacyRange[0]) / Math.max(primary.durationSeconds, 0.001)

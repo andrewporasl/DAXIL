@@ -14,7 +14,8 @@ function getMimeType(filePath: string): string {
     '.webm': 'video/webm', '.wmv': 'video/x-ms-wmv',
     '.flv': 'video/x-flv', '.ts': 'video/mp2t',
     '.mp3': 'audio/mpeg', '.aac': 'audio/aac', '.wav': 'audio/wav',
-    '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.flac': 'audio/flac'
+    '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.flac': 'audio/flac',
+    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.bmp': 'image/bmp', '.gif': 'image/gif'
   }
   return map[ext] ?? 'application/octet-stream'
 }

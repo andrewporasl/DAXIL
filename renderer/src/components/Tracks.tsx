@@ -33,7 +33,16 @@ interface Props {
 }
 
 // Hidden audio element that keeps an audio clip in step with the timeline clock.
-function AudioLayer({ clip, asset, time, playing, rate, muted }: { clip: Clip; asset?: MediaAsset; time: number; playing: boolean; rate: number; muted: boolean }) {
+// Where a stretched GIF starts over, as dashed lines across the clip.
+function LoopMarks({ clip, length }: { clip: Clip; length: number }) {
+  const range = clip.endSeconds - clip.startSeconds
+  if (!(length > 0) || range <= length) return null
+  const marks: number[] = []
+  for (let at = Math.floor(clip.startSeconds / length + 1) * length; at < clip.endSeconds - 1e-3 && marks.length < 200; at += length) marks.push((at - clip.startSeconds) / range * 100)
+  return <>{marks.map(left => <span key={left} className="clip-loop" style={{ left: `${left}%` }} />)}</>
+}
+
+function AudioLayer({ clip, asset, time, playing, rate, muted }:{ clip: Clip; asset?: MediaAsset; time: number; playing: boolean; rate: number; muted: boolean }) {
   const ref = useRef<HTMLAudioElement>(null)
   useEffect(() => {
     const audio = ref.current
@@ -72,7 +81,8 @@ export default function Tracks({ kind, tracks, clips, media, span, selectedIds, 
             onContextMenu={event => { event.preventDefault(); event.stopPropagation(); onClipContextMenu(clip, event.clientX, event.clientY) }}
             onDoubleClick={() => onClipDoubleClick?.(clip)}
             title={kind === 'text' ? `${name} · ${clipLength(clip).toFixed(2)}s · drag to move, edges to change length, double-click to edit` : `${name} · ${clip.startSeconds.toFixed(2)}–${clip.endSeconds.toFixed(2)}s · drag to move, edges to trim, right-click for actions`}>
-            {kind === 'video' && asset?.thumbnail && <div className="clip-thumb" style={{ backgroundImage: `url(${asset.thumbnail})` }} />}
+            {kind === 'video' && asset?.thumbnail && <div className="clip-thumb" style={{ backgroundImage: `url("${asset.thumbnail}")` }} />}
+            {kind === 'video' && asset?.metadata.loops && <LoopMarks clip={clip} length={asset.metadata.durationSeconds} />}
             {kind === 'audio' && <AudioLayer clip={clip} asset={asset} time={time} playing={playing} rate={rate} muted={muteAll || disabled} />}
             <span className="clip-trim start" data-edge="start" />
             <span className="clip-name">{clip.muted && kind === 'audio' ? '∅ ' : ''}{kind === 'text' ? <><b className="clip-text-glyph">T</b>{name}</> : assetName(asset)}</span>

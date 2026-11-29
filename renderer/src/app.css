@@ -902,14 +902,24 @@ label {
 
 /* ---------- free-form tracks ---------- */
 .frame-mask { position: absolute; background: #000; }
-.layer { position: absolute; z-index: 4; cursor: move; outline: 1px solid transparent; outline-offset: -1px; }
+/* Pictures stack in track order and nothing else: selecting one never lifts it. The frame box crops
+   them like the export. Their outlines live in .layer-frame, above everything, so a covered picture's
+   outline and handles still show. */
+.frame-layers { position: absolute; z-index: 4; overflow: hidden; }
+.layer { position: absolute; cursor: move; }
 .layer.is-full { cursor: default; }
-.layer:not(.is-full) { box-shadow: 0 2px 14px rgba(0, 0, 0, 0.45); outline-color: rgba(255, 255, 255, 0.12); }
-.layer.is-selected { outline: 2px solid var(--accent); z-index: 5; }
 .layer-video { display: block; width: 100%; height: 100%; object-fit: fill; pointer-events: none; background: transparent; }
 .layer-video.is-contain { object-fit: contain; }
-.layer-resize-handle { position: absolute; right: -6px; bottom: -6px; width: 14px; height: 14px; border: 2px solid var(--panel); border-radius: 999px; background: var(--accent); cursor: nwse-resize; }
-.layer.is-full .layer-resize-handle { right: 4px; bottom: 4px; }
+.layer-frame { position: absolute; z-index: 7; pointer-events: none; outline: 1px solid rgba(255, 255, 255, 0.16); outline-offset: -1px; }
+.layer-frame.is-selected { outline: 2px solid var(--accent); }
+.layer-resize-handle { position: absolute; right: -6px; bottom: -6px; width: 14px; height: 14px; border: 2px solid var(--panel); border-radius: 999px; background: var(--accent); cursor: nwse-resize; pointer-events: auto; }
+.layer-rotate-handle { position: absolute; left: 50%; top: -26px; width: 14px; height: 14px; margin-left: -7px; border: 2px solid var(--panel); border-radius: 999px; background: var(--accent); cursor: grab; pointer-events: auto; }
+.layer-rotate-handle::after { content: ""; position: absolute; left: 50%; top: 100%; width: 2px; height: 12px; margin-left: -1px; background: var(--accent); }
+.layer-rotate-handle:active { cursor: grabbing; }
+/* A full-frame picture's edges can be the preview's own, so its handles sit just inside. */
+.layer-frame.is-full .layer-resize-handle { right: 4px; bottom: 4px; }
+.layer-frame.is-full .layer-rotate-handle { top: 6px; }
+.layer-frame.is-full .layer-rotate-handle::after { display: none; }
 
 .track-headers-group + .track-headers-group { border-top: 1px solid var(--border); margin-top: 1px; padding-top: 2px; }
 .track-header.is-empty { opacity: 0.45; }
@@ -930,6 +940,7 @@ label {
 .clip.is-selected { box-shadow: inset 0 0 0 2px var(--accent); z-index: 2; }
 .clip.is-muted { opacity: 0.55; }
 .clip.is-dragging { opacity: 0.75; cursor: grabbing; }
+.clip-loop { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dashed rgba(255, 255, 255, 0.6); pointer-events: none; }
 .clip-thumb { position: absolute; inset: 0; background-size: auto 100%; background-repeat: repeat-x; background-position: left center; opacity: 0.85; pointer-events: none; }
 .clip-video .clip-name { position: relative; padding: 1px 5px; border-radius: 3px; background: rgba(0, 0, 0, 0.55); color: #fff; }
 .clip-name { position: relative; flex: 1; min-width: 0; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
@@ -964,7 +975,7 @@ label {
 .text-strip-font { height: 24px; padding: 0 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel); color: var(--text); font-size: 12px; }
 .text-strip-color { display: inline-flex; width: 24px; height: 24px; margin: 0; border: 1px solid var(--border); border-radius: 5px; overflow: hidden; cursor: pointer; }
 .text-strip-color input { width: 34px; height: 34px; margin: -5px; padding: 0; border: 0; background: transparent; cursor: pointer; }
-.layer-text { position: absolute; z-index: 6; cursor: move; outline: 1px dashed transparent; outline-offset: 2px; }
+.layer-text { position: absolute; z-index: 6; cursor: move; outline: 1px dashed rgba(255, 255, 255, 0.16); outline-offset: 2px; }
 .layer-text:hover { outline-color: rgba(255, 255, 255, 0.35); }
 .layer-text.is-selected { outline: 2px solid var(--accent-2); }
 .text-canvas { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 5; pointer-events: none; }

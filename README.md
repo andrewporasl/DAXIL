@@ -25,12 +25,15 @@ Runs entirely on your machine.
 
 ## Features
 
-- **Import** by dropping files, `Ctrl+I`, or pasting a link (`Ctrl+V` anywhere).
+- **Import** by dropping files, `Ctrl+I`, or pasting (`Ctrl+V` anywhere): a link, files copied in Explorer or Finder, or a picture straight from the clipboard (a screenshot, or "Copy image" in a browser). Pasted pictures are saved to DAXIL's Pasted images folder, listed in Settings.
+- **Images.** PNG, JPG, WebP and BMP go on video tracks like any clip: five seconds by default, stretch them as long as you like, and move, resize or fade them. Transparent PNGs and WebPs stay transparent, so logos and stickers sit over the video beneath.
+- **GIFs.** Animated GIFs land as one play; drag the end out and they replay from the first frame, with dashed marks on the clip where each replay starts. Their transparency is kept in the preview and the export.
 - **Phone and pro formats.** iPhone HEVC/HDR `.mov` (portrait handled), ProRes and Motion JPEG get a temporary preview copy automatically; export always uses the original.
 - **Links** from any site [yt-dlp](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md) supports: YouTube, TikTok, Instagram, X, Reddit, Twitch, Vimeo, SoundCloud, Bandcamp and more. Each link asks: **add to media pool** to edit it, or **convert and save** it straight to MP4, MP3 or GIF. You name the file; MP4 and GIF go to the Converted links folder, MP3s to an MP3 folder you choose (handy for Spotify local files). **GIF** in the link box is a one-click shortcut.
 - **Temporary downloads.** Link downloads are deleted when you remove them, close the window, or choose **Delete** after export. Imported files are never touched.
 - **Multi-track timeline.** Free-form video and audio tracks, gaps, snapping, trim, split, rubber-band select, undo.
-- **Picture-in-picture.** Higher tracks draw on top; move, resize and fade clips in the preview or with the Transform strip.
+- **Picture-in-picture.** Higher tracks draw on top, in the preview exactly as in the export: selecting a clip never lifts it above the others. Every picture on screen has a faint outline, and the selected one's outline and handles show even where it is covered. Move, resize and fade clips in the preview or with the Transform strip.
+- **Rotate** videos, pictures and GIFs: drag the handle above the selected picture (it snaps to upright and quarter turns; `Shift` turns in 15° steps, `Alt` turns freely), type an angle, or turn 90° from the Transform strip, the clip properties or the right-click menu. Transparency is kept around a turned picture.
 - **Crop** with ratio presets (16:9, 1:1, 9:16, 4:5) or free-form.
 - **Canvas** of any size: landscape, portrait, square, 4:5, match a clip, or custom. Change it any time.
 - **Compression** presets from best quality to −90 %, with estimated sizes and an exact-size check.
@@ -154,7 +157,7 @@ DAXIL checks for a new version a few seconds after it starts (you can turn this 
 | Ctrl+I | Import media |
 | T | Add a text overlay at the playhead |
 | Ctrl+C / Ctrl+X | Copy / cut the selected clips |
-| Ctrl+V | Paste copied clips at the playhead, or a video link you copied (when not typing in a field) |
+| Ctrl+V | Paste copied clips at the playhead, a video link, copied files, or a copied picture (when not typing in a field) |
 | Alt while dragging | Turn off snapping |
 | = / − / \ | Zoom in / out / fit |
 | Ctrl+wheel, pinch | Zoom around the cursor |
@@ -200,7 +203,7 @@ DAXIL/
 │   ├── index.ts          Electron entry, window creation, safe-file:// range-capable protocol
 │   ├── ipc.ts            IPC: dialogs, metadata, thumbnails, export, measure, settings, downloads
 │   ├── preload.ts        contextBridge API (window.electronAPI)
-│   ├── ffmpeg.ts         Export: timeline graph, then crop, speed, GIF palette / MP3 / MP4 encode
+│   ├── ffmpeg.ts         Export: one seeked input per clip, timeline graph, then crop, speed, GIF palette / MP3 / MP4 encode
 │   ├── ffmpegGraph.ts    Pure builder: every video track composited over black, every sounding clip mixed (unit tested)
 │   ├── ffprobe.ts        Source metadata
 │   ├── downloader.ts     yt-dlp acquisition, updates and link downloads with progress
@@ -233,8 +236,13 @@ DAXIL/
 
 ### Implementation notes
 
-- Export builds one FFmpeg filter graph: a black canvas the length of the timeline, every video clip trimmed and composited with `overlay` in track order (full-frame clips letterboxed, others scaled, `colorchannelmixer` for opacity, `enable` for its time range), and every sounding clip delayed and mixed over silence. Crop, speed and GIF palette generation apply to the composite. Measure, preview and export share this graph, so "Get exact" is exact and the 5-second preview (the timeline sliced to that window) looks exactly like the export.
-- Playback is driven by a single clock; each visible clip is its own `<video>` layer kept within a fraction of a second of that clock, so stacked clips and gaps preview exactly as they export.
+- Export builds one FFmpeg filter graph: a black canvas the length of the timeline, every video clip composited with `overlay` in track order (full-frame clips letterboxed with a see-through border, others scaled, `colorchannelmixer` for opacity, `rotate` onto a see-through canvas for a turned clip, `enable` for its time range), and every sounding clip delayed and mixed over silence. Crop, speed and GIF palette generation apply to the composite. Measure, preview and export share this graph, so "Get exact" is exact and the 5-second preview (the timeline sliced to that window) looks exactly like the export.
+- Every clip opens its source as its own input, seeked to the clip's range (`-ss`/`-t` before `-i`), with picture and sound as separate inputs (`-an`/`-vn`). FFmpeg reads an input only when the graph needs its frames, so a clip decodes only its own range and only when the timeline reaches it. Cuts can sit in any order relative to the source, and memory grows with the number of clips, not with their length. Sharing one decoded stream per file would make every cut that comes later on the timeline hold its raw frames in memory; with 27 cuts that ran out of memory. When there are more than two video clips, each picture decoder runs on two threads, since an idle decoder keeps about one frame buffer per thread.
+- A turned clip is rotated about its picture's centre with `rotate=a=<radians>:ow:oh:c=black@0`, after its opacity, so the corners it uncovers are see-through. A picture-in-picture gets a canvas just big enough for the turned picture, placed so its centre stays put; a full-frame clip keeps a frame-sized canvas, so the frame crops it, as the preview does. The preview uses the same picture box (`shared/transform.ts`) and a CSS `rotate()`, inside a box the size of the frame that crops the layers like the export.
+- A picture is a single still input looped for its clip's length (`-loop 1 -framerate <fps> -t <length>`), with no seek and no sound. Every layer is converted to `yuva420p` before compositing, so a PNG's alpha channel reaches `overlay`, and the letterbox around a full-frame clip is padded with `black@0` rather than opaque black, matching the preview's `object-fit: contain`. Stills are opened with the image reader (`-f image2`, plus `-c:v gif` for a one-frame GIF), since the GIF reader can't repeat a frame.
+- An animated GIF repeats its input forever (`-stream_loop -1`), enters the loop where the clip starts (`-ss` of the start modulo the GIF's length) and is cut at the clip's length with `-t`. FFprobe reports no duration for GIFs, so their length is the sum of their frame delays, read from the packets. For the preview, a GIF gets a VP9 WebM copy with an alpha channel (Chromium can't play GIF in `<video>`, and H.264 has no alpha); the layer loops it and wraps the clock at the GIF's length.
+- Pasting is handled in the `paste` event, which carries files and pictures as well as text. Copied clips paste only while DAXIL's marker is still on the system clipboard; a picture, files or a link copied afterwards wins.
+- Playback is driven by a single clock; each visible clip is its own `<video>` layer (an `<img>` for pictures) kept within a fraction of a second of that clock, so stacked clips and gaps preview exactly as they export.
 - Compression percentages are bitrate targets derived from the source size, subject to the encoder's 200 kb/s video floor. CRF and GIF outputs have content-dependent sizes.
 - Local preview streams through a custom `safe-file://` protocol with HTTP range support so seeking works on large files and paths with spaces or `%` characters.
 - Zoom keeps an anchor time fixed on screen by correcting the scroll position in a layout effect after the new width has been committed.

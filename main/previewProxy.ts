@@ -11,7 +11,20 @@ const runDir = path.join(PROXY_ROOT, `run-${process.pid}-${Date.now().toString(3
 const STALE_MS = 12 * 60 * 60 * 1000
 const jobs = new Map<string, Promise<string>>()
 
+const isGif = (file: string) => path.extname(file).toLowerCase() === '.gif'
+
+// Chromium's <video> can't play GIFs, and an H.264 copy would lose their transparency; VP9 in WebM keeps it.
+function gifProxyArgs(input: string, output: string): string[] {
+  return [
+    '-y', '-i', input, '-map', '0:v:0', '-an',
+    '-vf', "scale='if(gt(iw,ih),-2,min(720,iw))':'if(gt(iw,ih),min(720,ih),-2)',format=yuva420p",
+    '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-auto-alt-ref', '0', '-b:v', '0', '-crf', '32', '-deadline', 'realtime', '-cpu-used', '8', '-g', '15',
+    output
+  ]
+}
+
 export function proxyArgs(input: string, output: string): string[] {
+  if (isGif(input)) return gifProxyArgs(input, output)
   return [
     '-y', '-i', input,
     '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn',
@@ -30,7 +43,7 @@ export function makePreviewProxy(input: string, ffmpegPath: string): Promise<str
   const existing = jobs.get(key)
   if (existing) return existing
   fs.mkdirSync(runDir, { recursive: true })
-  const output = path.join(runDir, `proxy-${jobs.size + 1}.mp4`)
+  const output = path.join(runDir, `proxy-${jobs.size + 1}${isGif(input) ? '.webm' : '.mp4'}`)
   const job = new Promise<string>((resolve, reject) => {
     const proc = spawn(ffmpegPath, proxyArgs(input, output), { windowsHide: true })
     let stderr = ''

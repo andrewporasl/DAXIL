@@ -215,10 +215,23 @@ export function buildClipFFmpegArgs(
   const hidden = options.hiddenVideoTracks ?? []
   const manyCuts = clips.filter(clip => clip.kind === 'video' && !hidden.includes(clip.track)).length > 2
   const sources = {
-    duration: (id: string) => asset(id).durationSeconds,
+    duration: (id: string) => asset(id).still || asset(id).loops ? Infinity : asset(id).durationSeconds,
+    aspect: (id: string) => { const { width, height } = asset(id); return width > 0 && height > 0 ? height / width : 0 },
     input: (clip: Clip, stream: 'v' | 'a') => {
       // Rounded so float noise like 5.55e-17 never reaches FFmpeg, which cannot read exponents.
       const time = (seconds: number) => String(Number(seconds.toFixed(6)))
+      const source = asset(clip.mediaId)
+      // A picture is one frame repeated for the clip's length, like a text image. The image reader is
+      // named outright because the GIF reader cannot repeat a frame, and it needs the GIF decoder named.
+      if (source.still) {
+        args.push('-f', 'image2', ...(source.videoCodec === 'gif' ? ['-c:v', 'gif'] : []), '-loop', '1', '-framerate', String(fps), '-t', time(clip.endSeconds - clip.startSeconds), '-i', source.filePath)
+        return inputs++
+      }
+      // A GIF replays: the input repeats forever, enters the loop where the clip starts and is cut off at its length.
+      if (source.loops && source.durationSeconds > 0) {
+        args.push('-stream_loop', '-1', '-ss', time(clip.startSeconds % source.durationSeconds), '-t', time(clip.endSeconds - clip.startSeconds), '-an', '-i', source.filePath)
+        return inputs++
+      }
       if (stream === 'v' && manyCuts) args.push('-threads', '2')
       args.push('-ss', time(clip.startSeconds), '-t', time(clip.endSeconds - clip.startSeconds), stream === 'v' ? '-an' : '-vn', '-i', asset(clip.mediaId).filePath)
       return inputs++

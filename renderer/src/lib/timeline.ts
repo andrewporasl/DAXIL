@@ -49,7 +49,7 @@ export function formatRulerTime(seconds: number, step: number): string {
 }
 
 export const MEDIA_MIME = 'application/x-daxil-media'
-export const MEDIA_EXTENSIONS = /\.(mp4|mov|mkv|avi|webm|m4v|mp3|wav|aac|m4a|ogg|flac)$/i
+export const MEDIA_EXTENSIONS = /\.(mp4|mov|mkv|avi|webm|m4v|mp3|wav|aac|m4a|ogg|flac|png|jpe?g|webp|bmp|gif)$/i
 
 // Media drags carry either a single id (older drags) or a JSON list of ids.
 export function parseMediaIds(data: string): string[] {

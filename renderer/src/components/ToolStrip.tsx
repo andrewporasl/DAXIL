@@ -1,6 +1,7 @@
 import React, { useRef } from 'react'
 import type { Clip, CropSelection, TextStyle } from '@shared/types'
-import { FULL_FRAME, PIP_FRAME } from '../lib/edit'
+import { FULL_FRAME, PIP_FRAME, turnClip } from '../lib/edit'
+import { clipRotation, normalizeDegrees } from '@shared/transform'
 import { fontFamily, TEXT_FONTS } from '../lib/text'
 
 function clamp(value: number, low: number, high: number): number {
@@ -37,6 +38,11 @@ export function TransformStrip({ clip, onChange }: { clip: Clip | null; onChange
     {pct('x', 'X', -50, 100, 'Left edge')}
     {pct('y', 'Y', -50, 100, 'Top edge')}
     {pct('opacity', 'Opacity', 0, 100)}
+    <Field label="Rotate" value={clipRotation(clip)} min={-180} max={180} step={1} suffix="°" title="Degrees clockwise" onChange={value => update({ rotation: normalizeDegrees(value) })} />
+    <div className="tool-segment" role="group" aria-label="Rotate">
+      <button onClick={() => onChange(turnClip(clip, -90))} title="Rotate left 90°" aria-label="Rotate left 90°">↺ 90°</button>
+      <button onClick={() => onChange(turnClip(clip, 90))} title="Rotate right 90°" aria-label="Rotate right 90°">↻ 90°</button>
+    </div>
     <span className="tool-strip-spacer" />
     <button className="tool-chip" onClick={() => update(FULL_FRAME)}>Fill</button>
     <button className="tool-chip" onClick={() => update(PIP_FRAME)} title="Picture-in-picture">Corner</button>

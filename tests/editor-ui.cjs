@@ -1,5 +1,5 @@
 // Exercise real React pointer handling in an isolated Electron window.
-const { app, BrowserWindow, ipcMain, protocol } = require('electron')
+const { app, BrowserWindow, clipboard, ipcMain, nativeImage, protocol } = require('electron')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
@@ -25,10 +25,14 @@ app.whenReady().then(async () => {
     const secondSource = path.join(work, 'second video.mp4')
     assert.equal(spawnSync(ffmpeg, ['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=8', audioSource]).status, 0)
     assert.equal(spawnSync(ffmpeg, ['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=160x90:r=30:d=2', '-c:v', 'libx264', secondSource]).status, 0)
+    // A 100 px square PNG: opaque red middle, transparent surround.
+    const logo = path.join(work, 'logo (alpha).png')
+    assert.equal(spawnSync(ffmpeg, ['-y', '-f', 'lavfi', '-i', "color=c=red:s=100x100,format=rgba,geq=r=255:g=0:b=0:a='if(between(X,25,74)*between(Y,25,74),255,0)'", '-frames:v', '1', logo]).status, 0)
     let exported
     let imports = 0
     ipcMain.handle('dialog:open-file', () => source)
-    ipcMain.handle('dialog:open-media', () => ++imports === 1 ? [source] : [audioSource, secondSource])
+    let nextImport = null
+    ipcMain.handle('dialog:open-media', () => nextImport ?? (++imports === 1 ? [source] : [audioSource, secondSource]))
     // Like the real downloader, every link gives a fresh file, which the app treats as temporary.
     let downloads = 0
     const isDownload = file => path.basename(file).startsWith('download')
@@ -43,7 +47,11 @@ app.whenReady().then(async () => {
     ipcMain.handle('settings:get', () => ({ ...settingsState }))
     ipcMain.handle('settings:set', (_, patch) => { settingsState = { ...settingsState, ...patch } })
     ipcMain.handle('dialog:open-folder', () => path.join(work, 'music'))
-    ipcMain.handle('ffprobe:metadata', (_, file = source) => ({ filePath: file, fileName: path.basename(file), durationSeconds: file === secondSource || isDownload(file) ? 2 : 8, width: file === audioSource ? 0 : 320, height: file === audioSource ? 0 : 180, format: 'mp4', videoCodec: 'h264', audioCodec: file === audioSource ? 'pcm_s16le' : 'none', videoBitrate: 100000, audioBitrate: 0, totalBitrate: 100000, fileSizeBytes: fs.statSync(source).size, fps: 30 }))
+    // Pasted picture data is saved by main; here it lands in the work folder.
+    let pastedSaves = []
+    ipcMain.handle('media:save-pasted', (_, bytes, type) => { const file = path.join(work, `pasted ${pastedSaves.length + 1}.png`); fs.writeFileSync(file, Buffer.from(bytes)); pastedSaves.push({ file, type }); return file })
+    const isPasted = file => path.basename(file).startsWith('pasted ')
+    ipcMain.handle('ffprobe:metadata', (_, file = source) => file === logo || isPasted(file) ? { filePath: file, fileName: path.basename(file), durationSeconds: 0, width: 100, height: 100, format: 'png', videoCodec: 'png', audioCodec: 'none', videoBitrate: 0, audioBitrate: 0, totalBitrate: 0, fileSizeBytes: fs.statSync(logo).size, fps: 25, still: true } : ({ filePath: file, fileName: path.basename(file), durationSeconds: file === secondSource || isDownload(file) ? 2 : 8, width: file === audioSource ? 0 : 320, height: file === audioSource ? 0 : 180, format: 'mp4', videoCodec: 'h264', audioCodec: file === audioSource ? 'pcm_s16le' : 'none', videoBitrate: 100000, audioBitrate: 0, totalBitrate: 100000, fileSizeBytes: fs.statSync(source).size, fps: 30 }))
     ipcMain.handle('ffmpeg:thumbnails', () => ['data:image/jpeg;base64,' + thumbnail.toString('base64')])
     ipcMain.handle('dialog:save-export', () => path.join(work, 'edited.mp4'))
     ipcMain.handle('update:status', () => ({ state: 'idle', mode: 'dev', current: '0.0.0' }))
@@ -55,7 +63,7 @@ app.whenReady().then(async () => {
       const range = /bytes=(\d*)-(\d*)/.exec(request.headers.get('range') || '')
       const start = range && range[1] ? Number(range[1]) : 0
       const end = range && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1
-      const headers = { 'Content-Type': file.endsWith('.wav') ? 'audio/wav' : 'video/mp4', 'Accept-Ranges': 'bytes', 'Content-Length': String(end - start + 1), 'Access-Control-Allow-Origin': '*' }
+      const headers = { 'Content-Type': file.endsWith('.wav') ? 'audio/wav' : file.endsWith('.png') ? 'image/png' : 'video/mp4', 'Accept-Ranges': 'bytes', 'Content-Length': String(end - start + 1), 'Access-Control-Allow-Origin': '*' }
       if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`
       return new Response(Readable.toWeb(fs.createReadStream(file, { start, end })), { status: range ? 206 : 200, headers })
     })
@@ -162,6 +170,70 @@ app.whenReady().then(async () => {
     await click('[aria-label="Undo edit"]')
     assert.equal(await count('.track-video[data-track="1"] .clip-video'), 0, 'undo puts it back on V1')
     await click('[aria-label="Redo edit"]')
+
+    // Selecting the lower picture doesn't lift it: V2 still covers it, but its outline and handles show on top.
+    // First slide the V2 clip back over the V1 clip so both are on screen at once.
+    const transformButton = `Array.from(document.querySelectorAll('.tool-button')).find(button => button.textContent === 'Transform')`
+    const under = (await clipsOn('.clip-video')).find(clip => clip.track === 0)
+    const underLength = under.out - under.in
+    await drag('.track-video[data-track="1"] .clip-video', (under.start + underLength / 3 - stacked.start) * await pps())
+    const over = (await clipsOn('.clip-video')).find(clip => clip.track === 1)
+    assert.ok(over.start > under.start && over.start < under.start + underLength - 0.2, `V2 now overlaps V1: ${JSON.stringify([under, over])}`)
+    await seekTo((over.start + 0.1) / await span())
+    await waitFor(() => js(`document.querySelectorAll('.frame-layers .layer[style*="visibility: visible"]').length === 2`), 'both pictures are not on screen together')
+    const lowerId = await js(`document.querySelector('.track-video[data-track="0"] .clip-video').dataset.id`)
+    const upperId = await js(`document.querySelector('.track-video[data-track="1"] .clip-video').dataset.id`)
+    const lowerClip = await rect('.track-video[data-track="0"] .clip-video')
+    await clickAt(lowerClip.x + 12, lowerClip.y + lowerClip.height / 2)
+    await waitFor(() => js(`document.querySelector('.layer-frame.is-selected')?.dataset.id === ${JSON.stringify(lowerId)}`), 'the lower clip is not selected in the preview')
+    const stage = await rect('.frame-layers')
+    const topAt = () => js(`document.elementFromPoint(${stage.x + stage.width / 4}, ${stage.y + stage.height / 3})?.closest('.layer')?.dataset.id`)
+    assert.equal(await topAt(), upperId, 'the selected lower picture stays under the one above it')
+    assert.deepEqual(await js(`Array.from(document.querySelectorAll('.frame-layers .layer'), layer => layer.dataset.id)`), [lowerId, upperId], 'layers stay in track order')
+    assert.ok(await js(`Array.from(document.querySelectorAll('.frame-layers .layer')).every(layer => getComputedStyle(layer).zIndex === 'auto')`), 'no layer is raised')
+    assert.equal(await count('.layer-frame'), 2, 'every picture on screen has an outline')
+    assert.ok(await js(`getComputedStyle(document.querySelector('.layer-frame:not(.is-selected)')).outlineStyle === 'solid'`), 'unselected pictures keep a faint outline')
+    assert.equal(await count('.layer-frame.is-selected .layer-rotate-handle'), 1, 'the selected picture has a rotate handle')
+
+    // Rotate: a quarter turn from the Transform strip, then a free drag of the handle about the centre.
+    await js(`${transformButton}.click()`)
+    await waitFor(async () => await count('[aria-label="Rotate right 90°"]') === 1, 'the transform strip has no rotate buttons')
+    // Opening the strip shrinks the preview a frame or two later; measure once the outline holds still.
+    const settled = async selector => {
+      let last = await rect(selector)
+      for (let tries = 0; tries < 60; tries++) {
+        await frames()
+        const now = await rect(selector)
+        if (Math.abs(now.x - last.x) < 0.5 && Math.abs(now.width - last.width) < 0.5 && Math.abs(now.height - last.height) < 0.5) return now
+        last = now
+      }
+      throw new Error(`${selector} kept moving`)
+    }
+    const frameBefore = await settled('.layer-frame.is-selected')
+    await click('[aria-label="Rotate right 90°"]')
+    await waitFor(() => js(`document.querySelector('.layer[data-id=${JSON.stringify(lowerId)}]').style.transform === 'rotate(90deg)'`), 'the picture did not turn')
+    const frameTurned = await settled('.layer-frame.is-selected')
+    assert.ok(Math.abs(frameTurned.width - frameBefore.height) < 2 && Math.abs(frameTurned.height - frameBefore.width) < 2, `the outline turns with the picture: ${JSON.stringify([frameBefore, frameTurned])}`)
+    assert.equal(await topAt(), upperId, 'turning it does not lift it either')
+    const handle = await rect('.layer-frame.is-selected .layer-rotate-handle')
+    const centre = { x: frameTurned.x + frameTurned.width / 2, y: frameTurned.y + frameTurned.height / 2 }
+    const from = { x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 }
+    const radius = Math.hypot(from.x - centre.x, from.y - centre.y), start = Math.atan2(from.y - centre.y, from.x - centre.x)
+    await input('mouseMoved', from.x, from.y)
+    await input('mousePressed', from.x, from.y, 1)
+    for (let step = 1; step <= 8; step++) { const a = start + Math.PI / 4 * step / 8; await input('mouseMoved', centre.x + radius * Math.cos(a), centre.y + radius * Math.sin(a), 1); await pause(16) }
+    await input('mouseReleased', centre.x + radius * Math.cos(start + Math.PI / 4), centre.y + radius * Math.sin(start + Math.PI / 4))
+    let turnedTo = ''
+    await waitFor(async () => {
+      turnedTo = await js(`document.querySelector('.layer[data-id=${JSON.stringify(lowerId)}]').style.transform`)
+      return Math.abs(Number(/rotate\(([-\d.]+)deg\)/.exec(turnedTo)?.[1]) - 135) < 1.5
+    }, 'dragging the rotate handle a further 45° did not turn the picture to 135°').catch(error => { throw new Error(`${error.message}: ${turnedTo}`) })
+    await click('[aria-label="Undo edit"]')
+    await click('[aria-label="Undo edit"]')
+    await waitFor(() => js(`!document.querySelector('.layer[data-id=${JSON.stringify(lowerId)}]').style.transform`), 'undo did not stand the picture upright again')
+    await js(`${transformButton}.click()`)
+    await click('[aria-label="Undo edit"]')
+    assert.equal((await clipsOn('.clip-video')).find(clip => clip.track === 1).start, stacked.start, 'undo slides V2 back')
 
     // Dragging the top clip up onto the spare V3 doesn't open yet another track: it stays on V2.
     const v3Row = await rect('.track-video[data-track="2"]')
@@ -549,9 +621,13 @@ app.whenReady().then(async () => {
     await click('[aria-label="Undo edit"]')
 
     // Copy and paste: Ctrl+C / Ctrl+V puts a copy at the playhead, lifted clear of what is there.
+    // Pastes go through Chromium's real paste (webContents.paste), reading the system clipboard.
+    const paste = async () => { await js('document.activeElement && document.activeElement.blur(); true'); contents.paste(); await pause(60) }
+    clipboard.clear()
     await js('document.activeElement && document.activeElement.blur(); true')
     await key('c', { ctrlKey: true })
-    await key('v', { ctrlKey: true })
+    await pause(60)
+    await paste()
     await waitFor(async () => await count('.clip-text') === 2, 'pasting text did not add a copy')
     const texts = await clipsOn('.clip-text')
     assert.deepEqual(texts.map(clip => clip.track).sort(), [0, 1], 'the overlapping copy goes up a track')
@@ -560,7 +636,8 @@ app.whenReady().then(async () => {
     await clickAt(videoBox.x + videoBox.width / 2, videoBox.y + videoBox.height / 2)
     await key('x', { ctrlKey: true })
     await waitFor(async () => (await ranges()).length === videosBefore - 1, 'Ctrl+X did not cut the clip')
-    await key('v', { ctrlKey: true })
+    await pause(60)
+    await paste()
     await waitFor(async () => (await ranges()).length === videosBefore, 'Ctrl+V did not paste the cut clip')
 
     // Text goes to the export as images drawn by the renderer.
@@ -572,6 +649,39 @@ app.whenReady().then(async () => {
     assert.equal(exportedTexts.length, 2)
     assert.equal(exportedTexts[0].text.font, 'serif')
     assert.ok(exportedTexts.every(clip => /^data:image\/png;base64,/.test(exported.textImages[clip.id])), 'each text clip carries its PNG')
+
+    // A picture imports as a five-second clip and previews as the image itself.
+    nextImport = [logo]
+    await click('[aria-label="Import media"]')
+    const logoIndex = await (async () => { let index = -1; await waitFor(async () => (index = await js(`Array.from(document.querySelectorAll('.media-asset')).findIndex(a => a.textContent.includes('logo'))`)) >= 0, 'the PNG did not reach the pool'); return index })()
+    assert.equal(await js(`document.querySelectorAll('.media-asset')[${logoIndex}].querySelector('.media-asset-duration').textContent`), 'Image')
+    assert.ok(await js(`document.querySelectorAll('.media-asset')[${logoIndex}].querySelector('.media-asset-thumb img').src.startsWith('safe-file://')`), 'the picture is its own thumbnail')
+    const videosBeforeImage = (await ranges()).length
+    await js(`document.querySelectorAll('.media-asset')[${logoIndex}].dispatchEvent(new MouseEvent('dblclick', { bubbles:true }))`)
+    await waitFor(async () => (await ranges()).length === videosBeforeImage + 1, 'double-clicking the PNG did not append it')
+    const imageClip = (await clipsOn('.clip-video')).sort((a, b) => b.start - a.start)[0]
+    const videosBeforeImageRanges = await clipsOn('.clip-video')
+    assert.deepEqual([imageClip.in, imageClip.out], [0, 5], 'a picture lands five seconds long')
+    await seekTo((imageClip.start + 2.5) / await span())
+    await waitFor(() => js(`Array.from(document.querySelectorAll('.layer img')).some(img => img.complete && img.naturalWidth === 100 && img.closest('.layer').style.visibility === 'visible')`), 'the picture is not shown in the preview')
+    assert.equal(await count('.layer video[src*="logo"]'), 0, 'a picture is not played as video')
+    nextImport = null
+
+    // A picture on the system clipboard (a screenshot, "Copy image") pastes in at the playhead.
+    const videosBeforePaste = (await ranges()).length
+    clipboard.writeImage(nativeImage.createFromPath(logo))
+    await paste()
+    await waitFor(async () => (await ranges()).length === videosBeforePaste + 1, 'pasting a picture did not add a clip')
+    assert.equal(pastedSaves.length, 1, 'the pasted picture was saved as a file')
+    assert.equal(pastedSaves[0].type, 'image/png')
+    const pastedMeta = spawnSync(require('ffprobe-static').path, ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', pastedSaves[0].file], { encoding: 'utf8' }).stdout.trim()
+    assert.equal(pastedMeta, '100,100', 'the saved file is the copied picture')
+    const pastedClip = (await clipsOn('.clip-video')).find(clip => !videosBeforeImageRanges.some(other => other.start === clip.start && other.track === clip.track && other.in === clip.in && other.out === clip.out))
+    assert.ok(pastedClip && pastedClip.out === 5, `the pasted picture is a five-second clip: ${JSON.stringify(pastedClip)}`)
+    // Plain text on the clipboard pastes nothing.
+    clipboard.writeText('just words')
+    await paste()
+    assert.equal((await ranges()).length, videosBeforePaste + 1, 'plain text does not paste')
 
     // With only sound left on the timeline, MP3 is the only format.
     if (!await count('.clip-audio')) {
@@ -594,7 +704,7 @@ app.whenReady().then(async () => {
     assert.equal(exported.mode, 'audio')
 
     fs.writeFileSync(path.join(root, 'out/editor-ui.png'), (await contents.capturePage()).toPNG())
-    console.log('UI PASS: rename, trim/undo/redo, split, cross-track drag, snapping, anchored zoom, marquee, audio tracks, pool delete cascade, slim inspector, export shape, size check, link import, quick GIF, canvas size, video preview, temporary downloads, link dialog (pool / convert), link naming, MP3 folder, clip properties (speed, gain), text overlays, canvas snapping, copy/paste, sound-only MP3, timeline headroom, track cap')
+    console.log('UI PASS: rename, trim/undo/redo, split, cross-track drag, snapping, anchored zoom, marquee, audio tracks, pool delete cascade, slim inspector, export shape, size check, link import, quick GIF, canvas size, video preview, temporary downloads, link dialog (pool / convert), link naming, MP3 folder, clip properties (speed, gain), text overlays, canvas snapping, copy/paste, image clips, pasted pictures, layer order, rotation, sound-only MP3, timeline headroom, track cap')
     window.destroy()
     app.exit(0)
   } catch (error) {

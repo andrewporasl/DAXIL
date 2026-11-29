@@ -38,6 +38,10 @@ try {
     socket.send(JSON.stringify({ id: requestId, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }))
   })
   for (let i = 0; i < 50; i++) { if (await call('Boolean(window.electronAPI)')) break; await new Promise(resolve => setTimeout(resolve, 100)) }
+  // The page reaches the system only through the preload's named functions: no Node, no raw IPC.
+  const reach = await call(`({ require: typeof require, process: typeof process, module: typeof module, Buffer: typeof Buffer, ipcRenderer: typeof ipcRenderer,
+    notFunctions: window.electronAPI === undefined ? ['electronAPI missing'] : Object.entries(window.electronAPI).filter(([, value]) => typeof value !== 'function').map(([key]) => key) })`)
+  assert.deepEqual(reach, { require: 'undefined', process: 'undefined', module: 'undefined', Buffer: 'undefined', ipcRenderer: 'undefined', notFunctions: [] }, 'the renderer is isolated from Node')
   const metadata = await call(`window.electronAPI.getMetadata(${JSON.stringify(input)})`)
   assert.equal(metadata.width, 160)
   const clip = (id, startSeconds, endSeconds, timelineStart) => ({ id, mediaId: 'src', kind: 'video', track: 0, timelineStart, startSeconds, endSeconds, x: 0, y: 0, scale: 1, opacity: 1, volume: 1, muted: false })
@@ -52,7 +56,7 @@ try {
   assert.deepEqual(previewStatus, { status: 206, length: 32 }, 'packaged preview handles spaces and percent characters')
   const metadataOut = await call(`window.electronAPI.getMetadata(${JSON.stringify(output)})`)
   assert.ok(Math.abs(metadataOut.durationSeconds - 2) < 0.15)
-  console.log(`PACKAGED PASS: bundled FFmpeg/FFprobe, split/reordered export, exact measurement (${measured} bytes), safe-file path and range handling`)
+  console.log(`PACKAGED PASS: renderer isolated from Node, bundled FFmpeg/FFprobe, split/reordered export, exact measurement (${measured} bytes), safe-file path and range handling`)
   await call('window.close()').catch(() => {})
 } finally {
   socket?.close()

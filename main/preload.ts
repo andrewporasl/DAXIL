@@ -63,6 +63,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cancelDownload: (): Promise<void> =>
     ipcRenderer.invoke('download:cancel'),
 
+  savePastedImage: (bytes: Uint8Array, type: string): Promise<string> =>
+    ipcRenderer.invoke('media:save-pasted', bytes, type),
   makePreviewProxy: (filePath: string): Promise<string> =>
     ipcRenderer.invoke('media:preview-proxy', filePath),
 

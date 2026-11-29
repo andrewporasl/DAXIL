@@ -25,6 +25,22 @@ export function displaySize(stream: Record<string, unknown>): { width: number; h
   return Math.abs(Math.round(rotation / 90)) % 2 === 1 ? { width: height, height: width } : { width, height }
 }
 
+// GIFs carry no duration in their header, so count the frames and add up their delays, timed the
+// way FFmpeg's GIF reader plays them.
+function gifTiming(filePath: string, ffprobePath: string): Promise<{ frames: number; duration: number }> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(ffprobePath, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', filePath])
+    let stdout = ''
+    proc.stdout.on('data', (d: Buffer) => { stdout += d.toString() })
+    proc.on('error', reject)
+    proc.on('close', (code) => {
+      if (code !== 0) { reject(new Error(`ffprobe could not read the GIF's frames (exit ${code})`)); return }
+      const packets = stdout.split(/\r?\n/).filter(line => line.trim()).map(line => line.split(',').map(Number)).filter(([pts]) => Number.isFinite(pts))
+      resolve({ frames: packets.length, duration: packets.reduce((end, [pts, length]) => Math.max(end, pts + (Number.isFinite(length) ? length : 0)), 0) })
+    })
+  })
+}
+
 export function readMetadata(filePath: string, ffprobePath = 'ffprobe'): Promise<VideoMetadata> {
   return new Promise((resolve, reject) => {
     const args = [
@@ -56,7 +72,9 @@ export function readMetadata(filePath: string, ffprobePath = 'ffprobe'): Promise
         const videoStream = streams.find((s) => s['codec_type'] === 'video') || {}
         const audioStream = streams.find((s) => s['codec_type'] === 'audio') || {}
 
-        const durationSeconds = parseFloat((format['duration'] as string) || '0')
+        // Single pictures come through FFmpeg's image readers (png_pipe, jpeg_pipe, ...).
+        const still = /(^|,)(image2|\w+_pipe)(,|$)/.test((format['format_name'] as string) || '') && streams.filter((s) => s['codec_type'] === 'video').length === 1
+        const durationSeconds = still ? 0 : parseFloat((format['duration'] as string) || '0') || 0
         const totalBitrate = parseInt((format['bit_rate'] as string) || '0', 10)
         const fileSizeBytes = parseInt((format['size'] as string) || '0', 10)
 
@@ -82,10 +100,15 @@ export function readMetadata(filePath: string, ffprobePath = 'ffprobe'): Promise
           audioBitrate,
           totalBitrate,
           fileSizeBytes: fileSizeBytes || fs.statSync(filePath).size,
-          fps
+          fps,
+          ...(still ? { still: true } : {})
         }
 
-        resolve(meta)
+        if (!formatNames.split(',').includes('gif')) { resolve(meta); return }
+        // One frame is a picture; more is an animation that loops.
+        gifTiming(filePath, ffprobePath).then(({ frames, duration }) => resolve(frames > 1 && duration > 0
+          ? { ...meta, durationSeconds: duration, loops: true }
+          : { ...meta, durationSeconds: 0, still: true }), reject)
       } catch (e) {
         reject(new Error(`ffprobe JSON parse error: ${e}`))
       }

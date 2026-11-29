@@ -10,6 +10,7 @@ import { extensionForMode, uniqueOutputPath, validateOutputPath } from './output
 import { convertDirFor } from '../shared/convertDir'
 import { cancelDownload, downloadLink, managedPath, updateYtDlp } from './downloader'
 import { makePreviewProxy } from './previewProxy'
+import { savePastedImage } from './pasted'
 import { DOWNLOADS_ROOT, discardDownloads, downloadDirFor, downloadsUsage, trackDownload } from './tempDownloads'
 import type { ExportOptions, AppSettings, FFmpegEvent, DownloadProgress, StorageLocation } from '../shared/types'
 import Store = require('electron-store')
@@ -44,7 +45,7 @@ export const checkUpdatesOnStartup = (): boolean => getStore().get('checkForUpda
 
 export function registerIpcHandlers(): void {
   ipcMain.handle('dialog:open-media', async () => {
-    const result = await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'], filters: [{ name: 'Video and audio', extensions: ['mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'mp3', 'wav', 'aac', 'm4a', 'ogg', 'flac'] }] })
+    const result = await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'], filters: [{ name: 'Video, audio and images', extensions: ['mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'mp3', 'wav', 'aac', 'm4a', 'ogg', 'flac', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'] }] })
     return result.canceled ? [] : result.filePaths
   })
   ipcMain.handle('ffmpeg:measure', async (_, options: ExportOptions) => {
@@ -216,6 +217,9 @@ export function registerIpcHandlers(): void {
   // Only files this window downloaded can be deleted this way.
   ipcMain.handle('download:discard', (event, filePaths: string[]) => discardDownloads(event.sender.id, Array.isArray(filePaths) ? filePaths : []))
   ipcMain.handle('download:cancel', () => cancelDownload())
+  // Screenshots and pictures copied from a browser arrive as bytes; they become files the project can use.
+  const pastedDir = () => path.join(app.getPath('userData'), 'Pasted images')
+  ipcMain.handle('media:save-pasted', (_, bytes: Uint8Array, type: string) => savePastedImage(pastedDir(), bytes instanceof Uint8Array ? bytes : new Uint8Array(), String(type)))
   ipcMain.handle('media:preview-proxy', (_, filePath: string) => {
     const s = getStore()
     return makePreviewProxy(filePath, resolveBinaryPath('ffmpeg', s.get('ffmpegPath', getDefaultBinarySetting()) as string))
@@ -238,6 +242,7 @@ export function registerIpcHandlers(): void {
       { key: 'exports', label: 'Your exports', path: exportsDir, note: 'Your videos. Never deleted by DAXIL.', reveal: exportsDir, isFile: false, exists: exists(exportsDir) },
       { key: 'conversions', label: 'Converted links', path: convertDir, note: 'Files from "Convert and save". Never deleted by DAXIL.', reveal: convertDir, isFile: false, exists: exists(convertDir) },
       { key: 'mp3', label: 'MP3 saves', path: mp3Dir, note: 'MP3s from "Convert and save". Never deleted by DAXIL.', reveal: mp3Dir, isFile: false, exists: exists(mp3Dir) },
+      { key: 'pasted', label: 'Pasted pictures', path: pastedDir(), note: 'Screenshots and copied pictures you pasted in. Never deleted by DAXIL.', reveal: pastedDir(), isFile: false, exists: exists(pastedDir()) },
       { key: 'downloads', label: 'Link downloads', path: DOWNLOADS_ROOT, note: usage.files ? `Temporary · ${usage.files} file${usage.files === 1 ? '' : 's'}, ${(usage.bytes / 1048576).toFixed(1)} MB right now` : 'Temporary · empty right now', reveal: DOWNLOADS_ROOT, isFile: false, exists: exists(DOWNLOADS_ROOT) },
       { key: 'scratch', label: 'Previews and size checks', path: os.tmpdir(), note: 'Temporary · daxil-preview-*, daxil-measure-* and daxil-proxies folders', reveal: os.tmpdir(), isFile: false, exists: true },
       { key: 'settings', label: 'Settings file', path: s.path, note: 'Your preferences', reveal: s.path, isFile: true, exists: exists(s.path) },

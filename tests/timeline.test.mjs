@@ -29,7 +29,7 @@ test('the graph composites tracks over black in order and mixes every sounding c
   const { filters, video, audio, duration } = buildTimelineGraph({ ...base, clips }, sources, 1280, 720, 30, 'aac', true, true)
   assert.equal(duration, 4, 'duration reaches the last video frame, including the gap')
   assert.match(filters[0], /^color=c=black:s=1280x720:r=30:d=4\.000,format=yuv420p\[vbase\]$/)
-  assert.match(filters[1], /^\[0:v\]setpts=PTS-STARTPTS\+0\.000\/TB,fps=30,scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720.*\[c0\]$/, 'full-frame clips letterbox')
+  assert.match(filters[1], /^\[0:v\]setpts=PTS-STARTPTS\+0\.000\/TB,fps=30,format=yuva420p,scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:\(ow-iw\)\/2:\(oh-ih\)\/2:color=black@0,.*\[c0\]$/, 'full-frame clips letterbox with a see-through border')
   assert.match(filters[2], /^\[vbase\]\[c0\]overlay=x=0:y=0:eof_action=pass:enable='between\(t,0\.000,2\.000\)'\[v0\]$/)
   assert.match(filters[3], /setpts=PTS-STARTPTS\+3\.000\/TB/, 'same-track clips keep time order')
   assert.match(filters[5], /^\[1:v\].*scale=512:-2,setsar=1,format=yuva420p,colorchannelmixer=aa=0\.500\[c2\]$/, 'V2 comes after both V1 clips')

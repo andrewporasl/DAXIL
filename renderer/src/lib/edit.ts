@@ -1,10 +1,13 @@
 import type { Clip, MediaAsset, TextStyle } from '../../../shared/types'
 import { clipDuration, clipSpeed } from '../../../shared/exportPlan.ts'
+import { clipRotation, normalizeDegrees } from '../../../shared/transform.ts'
 
 export const MIN_CLIP_SECONDS = 0.1
 // Text has no source file, so it can be stretched up to this long.
 export const TEXT_SOURCE_SECONDS = 3600
 export const DEFAULT_TEXT_SECONDS = 3
+// A still picture has no length of its own; it lands on the timeline this long.
+export const DEFAULT_IMAGE_SECONDS = 5
 export const DEFAULT_TEXT: TextStyle = { content: 'Your text', font: 'sans', size: 0.08, color: '#ffffff', bold: true, italic: false, align: 'center', effect: 'shadow' }
 export const FULL_FRAME = { x: 0, y: 0, scale: 1, opacity: 1 }
 export const PIP_FRAME = { x: 0.58, y: 0.05, scale: 0.4, opacity: 1 }
@@ -13,10 +16,12 @@ export const PIP_FRAME = { x: 0.58, y: 0.05, scale: 0.4, opacity: 1 }
 export const clipLength = clipDuration
 export const clipEnd = (clip: Clip): number => clip.timelineStart + clipLength(clip)
 
-// How far a clip's out point can be dragged: the source length, or the text limit.
+// How far a clip's out point can be dragged: the source length, or for text, pictures and GIFs
+// (which replay when stretched) the text limit.
 export function sourceDuration(clip: Clip, media: MediaAsset[]): number {
   if (clip.kind === 'text') return TEXT_SOURCE_SECONDS
-  return media.find(asset => asset.id === clip.mediaId)?.metadata.durationSeconds ?? clip.endSeconds
+  const metadata = media.find(asset => asset.id === clip.mediaId)?.metadata
+  return metadata?.still || metadata?.loops ? TEXT_SOURCE_SECONDS : metadata?.durationSeconds ?? clip.endSeconds
 }
 
 export function timelineEnd(clips: Clip[]): number {
@@ -42,6 +47,15 @@ export function primaryClipAt(clips: Clip[], time: number): Clip | null {
 export function sourceTimeAt(clip: Clip, time: number): number | null {
   if (time < clip.timelineStart - 1e-6 || time > clipEnd(clip) + 1e-6) return null
   return clip.startSeconds + Math.max(0, Math.min(clipLength(clip), time - clip.timelineStart)) * clipSpeed(clip)
+}
+
+// Where the preview should be in the source file at timeline `time`. A GIF stretched past its end
+// replays, so its position wraps back to the start each time it runs out.
+export function playbackTime(clip: Clip, asset: MediaAsset | undefined, time: number): number {
+  const source = clip.startSeconds + Math.max(0, Math.min(clipLength(clip), time - clip.timelineStart)) * clipSpeed(clip)
+  const length = asset?.metadata.loops ? asset.metadata.durationSeconds : 0
+  // Rounded first so 0.3 + 0.7 lands on the wrap rather than a hair before it.
+  return length > 0 ? Math.round(source * 1e6) / 1e6 % length : source
 }
 
 // Trim one edge to a source time. The start edge keeps the out point fixed on the timeline.
@@ -158,7 +172,7 @@ export function selectClips(clips: Clip[], selected: string[], id: string, mode:
 export interface Placement { kind: Clip['kind']; track: number; time: number }
 
 export function clipFromAsset(asset: MediaAsset, track: number, time: number, id: string, frame = FULL_FRAME): Clip {
-  return { id, mediaId: asset.id, kind: asset.kind, track, timelineStart: Math.max(0, time), startSeconds: 0, endSeconds: asset.metadata.durationSeconds, ...frame, volume: 1, muted: false }
+  return { id, mediaId: asset.id, kind: asset.kind, track, timelineStart: Math.max(0, time), startSeconds: 0, endSeconds: asset.metadata.still ? DEFAULT_IMAGE_SECONDS : asset.metadata.durationSeconds, ...frame, volume: 1, muted: false }
 }
 
 // Lay assets back to back from the drop time. Video goes to the video track, audio to the
@@ -218,6 +232,21 @@ export function pasteClips(clips: Clip[], copied: Clip[], time: number, newId: (
 }
 
 export const CANVAS_GUIDES = [0, 0.5, 1]
+
+// Turn a clip by a number of degrees (a quarter turn is 90), wrapping round.
+export const turnClip = (clip: Clip, degrees: number): Clip => ({ ...clip, rotation: normalizeDegrees(clipRotation(clip) + degrees) })
+
+// Where the rotate handle lands: upright and quarter turns pull it in from 4 degrees away; Shift
+// turns in 15 degree steps; Alt turns freely. Kept to a tenth of a degree.
+export function snapRotation(degrees: number, { free = false, steps = false }: { free?: boolean; steps?: boolean }): number {
+  const angle = normalizeDegrees(degrees)
+  if (steps) return normalizeDegrees(Math.round(angle / 15) * 15)
+  if (!free) {
+    const quarter = Math.round(angle / 90) * 90
+    if (Math.abs(angle - quarter) <= 4) return normalizeDegrees(quarter)
+  }
+  return normalizeDegrees(Math.round(angle * 10) / 10)
+}
 
 // Snap a box along one axis (frame fractions) so its nearest edge or centre lands on a canvas
 // edge or the centre line. Returns how far to shift it and which guide it hit.
