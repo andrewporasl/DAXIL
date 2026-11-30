@@ -19,7 +19,7 @@ async function tools() {
   return { ffmpeg, ffprobe, runFFmpeg, buildClipFFmpegArgs, readMetadata, run }
 }
 
-test('real export: 27 reordered 1080p60 cuts of one file peak under 3 GB of memory', async t => {
+test('real export: 27 reordered 1080p60 cuts of one file peak under 6 GB of memory', async t => {
   // One-second cuts in reverse source order: the worst case for a decoder shared between cuts,
   // which held every waiting cut's raw frames and peaked at 18 GB on exactly this timeline.
   const { ffmpeg, ffprobe, buildClipFFmpegArgs, readMetadata, run } = await tools()
@@ -39,7 +39,9 @@ test('real export: 27 reordered 1080p60 cuts of one file peak under 3 GB of memo
     // FFmpeg multiplies getrusage's ru_maxrss by 1024; macOS already reports it in bytes.
     const peakGB = (process.platform === 'darwin' ? reported / 1024 : reported) / 1024 / 1024
     t.diagnostic(`peak FFmpeg memory: ${peakGB.toFixed(2)} GB`)
-    assert.ok(peakGB < 3, `peak FFmpeg memory ${peakGB.toFixed(2)} GB`)
+    // The shared decoder this guards against peaked at 18 GB here. With a decoder per cut the peak is
+    // about 1.5 GB on Windows and 3.7 GB on GitHub's Linux runners (more threads per decoder there).
+    assert.ok(peakGB < 6, `peak FFmpeg memory ${peakGB.toFixed(2)} GB`)
   } finally { fs.rmSync(work, { recursive: true, force: true }) }
 })
 
