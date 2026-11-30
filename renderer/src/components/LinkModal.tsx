@@ -16,13 +16,13 @@ function hostOf(url: string): string {
 type Dirs = Pick<AppSettings, 'convertOutputDir' | 'mp3OutputDir'>
 
 // Asked whenever a link arrives: bring it into the project to edit, or just convert it and save.
-// Converting asks for a file name first; `quick` (the link box's GIF button) skips straight to that.
-export default function LinkModal({ url, defaultFormat, quick, onPool, onConvert, onClose }: {
-  url: string; defaultFormat: ExportMode; quick?: ExportMode
+// Converting asks for a file name first.
+export default function LinkModal({ url, defaultFormat, onPool, onConvert, onClose }: {
+  url: string; defaultFormat: ExportMode
   onPool: () => void; onConvert: (mode: ExportMode, name: string) => void; onClose: () => void
 }) {
-  const [step, setStep] = useState<'choose' | 'name'>(quick ? 'name' : 'choose')
-  const [format, setFormat] = useState<ExportMode>(quick ?? defaultFormat)
+  const [step, setStep] = useState<'choose' | 'name'>('choose')
+  const [format, setFormat] = useState<ExportMode>(defaultFormat)
   const [name, setName] = useState('')
   const [dirs, setDirs] = useState<Dirs>({})
   const poolButton = useRef<HTMLButtonElement>(null)
@@ -95,7 +95,7 @@ export default function LinkModal({ url, defaultFormat, quick, onPool, onConvert
         {format !== 'audio' && mp3Folder !== folder && <div className="link-name-hint" title={mp3Folder}>If this link only has sound, it's saved as an MP3 to {mp3Folder}.</div>}
         <div className="link-name-hint">Leave it empty to use a generic name. Existing files are never overwritten.</div>
         <div className="link-name-actions">
-          <button type="button" className="btn-ghost link-name-back" onClick={() => quick ? onClose() : setStep('choose')}>Back</button>
+          <button type="button" className="btn-ghost link-name-back" onClick={() => setStep('choose')}>Back</button>
           <button type="submit" className="btn-primary link-name-save"><Icon name="export" size={13} /><span>Save</span></button>
         </div>
       </form>}

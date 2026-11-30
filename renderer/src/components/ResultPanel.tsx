@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import type { CompletionEvent } from '@shared/types'
 import { formatBytes } from '../lib/sizeEstimator'
 import Icon from './Icon'
+import { revealLabel } from './ConvertedModal'
 
 interface Props {
   result: CompletionEvent
@@ -40,7 +41,7 @@ export default function ResultPanel({ result, downloads, onOpenFolder, onReset, 
 
       <div className="export-actions">
         <button className="btn-ghost" onClick={onReset}><Icon name="reset" size={13} /><span>Back</span></button>
-        <button className="btn-primary" onClick={onOpenFolder}><Icon name="folder" size={13} /><span>Show file</span></button>
+        <button className="btn-primary" onClick={onOpenFolder}><Icon name="folder" size={13} /><span>{revealLabel(window.electronAPI.platform)}</span></button>
       </div>
     </div>
   )

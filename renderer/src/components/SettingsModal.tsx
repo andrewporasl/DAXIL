@@ -12,7 +12,7 @@ type Tab = 'general' | 'storage' | 'advanced'
 
 // Storage shows only what lives outside the install folder (what an uninstall leaves behind);
 // tool and settings-file locations are under Advanced.
-const OUTSIDE_KEYS = ['appdata', 'downloads', 'scratch', 'exports', 'conversions', 'mp3']
+const OUTSIDE_KEYS = ['appdata', 'temp', 'exports', 'conversions', 'mp3']
 const ADVANCED_KEYS = ['settings', 'ytdlp', 'ffmpeg', 'ffprobe']
 
 function StorageList({ items }: { items: StorageLocation[] }) {

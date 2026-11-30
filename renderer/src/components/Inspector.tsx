@@ -1,14 +1,7 @@
 import React, { useState } from 'react'
 
-interface Props {
-  hasProject: boolean
-  clip: React.ReactNode
-  compression: React.ReactNode
-  deliver: React.ReactNode
-}
-
-function Section({ title, defaultOpen = true, children }: { title: string; defaultOpen?: boolean; children: React.ReactNode }) {
-  const [open, setOpen] = useState(defaultOpen)
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(true)
   return <section className={`inspector-section${open ? ' is-open' : ''}`}>
     <button className="inspector-heading" onClick={() => setOpen(value => !value)} aria-expanded={open}>
       <span className="section-title">{title}</span>
@@ -18,12 +11,11 @@ function Section({ title, defaultOpen = true, children }: { title: string; defau
   </section>
 }
 
-// The selected clip's properties, then output settings. Crop and canvas live on the timeline toolbar.
-export default function Inspector({ hasProject, clip, compression, deliver }: Props) {
-  const empty = <div className="surface-note">Add a video to get started.</div>
+// The selected clip's controls, the layers on screen, then export. Sections with nothing to show are left out.
+export default function Inspector({ clip, layers, deliver }: { clip: React.ReactNode; layers: React.ReactNode; deliver: React.ReactNode }) {
   return <div className="inspector">
-    {hasProject && <Section title="Clip properties">{clip}</Section>}
-    <Section title="Compression">{hasProject ? compression : empty}</Section>
-    <Section title="Export">{hasProject ? deliver : empty}</Section>
+    {clip && <Section title="Clip">{clip}</Section>}
+    {layers && <Section title="Layers">{layers}</Section>}
+    <Section title="Export">{deliver}</Section>
   </div>
 }

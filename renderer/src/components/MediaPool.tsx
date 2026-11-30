@@ -66,14 +66,11 @@ export default function MediaPool({ media, busy, usage, onImport, onInsert, onRe
         if (asset) setRenaming({ id: asset.id, value: assetName(asset) })
       } else if (event.key === 'Escape') setSelected([])
     }}>
-    <div className="media-pool-heading">
-      <span className="section-title">Media{media.length > 0 && <small> {media.length}</small>}</span>
-      <div className="media-pool-actions">
-        {selected.length > 0 && <button className="btn-ghost media-pool-add" onClick={() => onInsert(ordered(selected))} disabled={busy} title="Append the selection to the timeline (Enter)">Add {selected.length > 1 ? `${selected.length} ` : ''}to timeline</button>}
-        <button className="icon-button" onClick={onImport} disabled={busy} title="Import video, audio or images (Ctrl+I)" aria-label="Import media"><Icon name="plus" size={15} /></button>
-      </div>
-    </div>
-    {media.length > 0 ? <div className="media-pool-items" role="listbox" aria-multiselectable="true" aria-label="Media">
+    {media.length > 0 && <div className="media-pool-heading">
+      <span className="section-title">Media</span>
+      <button className="icon-button" onClick={onImport} disabled={busy} title="Import (Ctrl+I)" aria-label="Import media"><Icon name="plus" size={14} /></button>
+    </div>}
+    {media.length > 0 && <div className="media-pool-items" role="listbox" aria-multiselectable="true" aria-label="Media">
       {media.map(asset => {
         const isSelected = selected.includes(asset.id)
         const meta = asset.metadata
@@ -92,10 +89,10 @@ export default function MediaPool({ media, busy, usage, onImport, onInsert, onRe
           title={`${assetName(asset)}${asset.name ? ` (${meta.fileName})` : ''}\n${meta.width ? `${meta.width} × ${meta.height} · ${meta.videoCodec} · ` : ''}${meta.still ? 'Image' : meta.loops ? `GIF, ${formatDuration(meta.durationSeconds)}, replays when stretched` : formatDuration(meta.durationSeconds)} · ${formatBytes(meta.fileSizeBytes)}${meta.audioCodec && meta.audioCodec !== 'none' ? ` · ${meta.audioCodec}` : ''}\nUsed by ${uses} clip${uses === 1 ? '' : 's'}. Drag to the timeline, double-click to append.`}>
           <div className="media-asset-thumb">
             {asset.thumbnail ? <img src={asset.thumbnail} alt="" draggable={false} /> : <Icon name={asset.kind === 'audio' ? 'music' : meta.still || meta.loops ? 'image' : 'video'} />}
-            <span className="media-asset-duration">{meta.still ? 'Image' : meta.loops ? `GIF ${formatDuration(meta.durationSeconds)}` : formatDuration(meta.durationSeconds)}</span>
+            {!meta.still && <span className="media-asset-duration">{meta.loops ? 'GIF' : formatDuration(meta.durationSeconds)}</span>}
             <button className="media-asset-add" onClick={event => { event.stopPropagation(); onInsert([asset.id]) }} disabled={busy} aria-label={`Add ${assetName(asset)} to timeline`} title="Append to timeline"><Icon name="plus" size={13} /></button>
             <button className="media-asset-remove" onClick={event => { event.stopPropagation(); remove(isSelected ? selected : [asset.id]) }} disabled={busy} aria-label={`Remove ${assetName(asset)} from pool`} title="Remove from pool (Delete)"><Icon name="x" size={12} /></button>
-            {uses > 0 && <span className="media-asset-uses" title={`On the timeline ${uses}×`}>{uses}</span>}
+            {uses > 0 && <span className="media-asset-uses" title={`Used ${uses}×`}>{uses}</span>}
           </div>
           {renaming?.id === asset.id
             ? <input className="media-asset-rename" autoFocus value={renaming.value} aria-label="Rename media"
@@ -107,14 +104,10 @@ export default function MediaPool({ media, busy, usage, onImport, onInsert, onRe
             : <span className="media-asset-name" onDoubleClick={event => { event.stopPropagation(); setRenaming({ id: asset.id, value: assetName(asset) }) }} title="Double-click to rename">{assetName(asset)}</span>}
         </div>
       })}
-    </div> : <button className="media-pool-empty" onClick={onImport} disabled={busy}>
-      <Icon name="plus" size={18} />
-      <span>Import media</span>
-      <small>or drop files anywhere</small>
-    </button>}
+    </div>}
     {menu && menuAsset && <div className="timeline-popover timeline-actions" role="menu" style={{ left: menu.x, top: menu.y }}>
       <button role="menuitem" onClick={() => { setMenu(null); onInsert(ordered(menuIds)) }}>Add to timeline</button>
-      <button role="menuitem" onClick={() => { setMenu(null); setRenaming({ id: menuAsset.id, value: assetName(menuAsset) }) }}>Rename… (F2)</button>
+      <button role="menuitem" onClick={() => { setMenu(null); setRenaming({ id: menuAsset.id, value: assetName(menuAsset) }) }}>Rename</button>
       <span className="timeline-menu-divider" />
       <button role="menuitem" onClick={() => remove(menuIds)}>Remove from pool{menuIds.length > 1 ? ` (${menuIds.length})` : ''}</button>
     </div>}

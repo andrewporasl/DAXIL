@@ -2,7 +2,7 @@ import { exportPlan } from '../shared/exportPlan.ts'
 import { spawn, ChildProcess } from 'child_process'
 import * as path from 'path'
 import * as fs from 'fs'
-import * as os from 'os'
+import { tempDir } from './sessionTemp.ts'
 import type { Clip, CropSelection, ExportOptions, FFmpegEvent } from '../shared/types'
 import { buildTimelineGraph } from './ffmpegGraph.ts'
 import { timelineSpan } from '../shared/exportPlan.ts'
@@ -167,7 +167,7 @@ export function buildFFmpegArgs(
     const targetSizeBytes = fileSizeBytes * (1 - reductionFactor)
     const vbr = calcVideoBitrateKbps(targetSizeBytes, effectiveDur)
     if (combinedVf) args.push('-vf', combinedVf)
-    args.push('-c:v', 'libx264', '-preset', 'fast', '-b:v', `${vbr}k`)
+    args.push('-c:v', 'libx264', '-preset', 'fast', '-b:v', `${vbr}k`, '-maxrate', `${vbr}k`, '-bufsize', `${vbr}k`)
     if (muteAudio) {
       args.push('-an')
     } else {
@@ -281,7 +281,9 @@ export function buildClipFFmpegArgs(
   else args.push('-an')
   const reduction = REDUCTION_MAP[options.compressionLevel] ?? 0
   if (reduction) {
-    args.push('-c:v', 'libx264', '-preset', 'fast', '-b:v', `${plan.videoKbps}k`)
+    // A target bitrate alone is only an average the encoder may overshoot by a lot on detailed footage
+    // (grain, noise, foliage). Capping the rate over every second keeps the promised size a promise.
+    args.push('-c:v', 'libx264', '-preset', 'fast', '-b:v', `${plan.videoKbps}k`, '-maxrate', `${plan.videoKbps}k`, '-bufsize', `${plan.videoKbps}k`)
   } else args.push('-c:v', 'libx264', '-preset', 'fast', '-crf', '18')
   if (plan.audio) args.push('-c:a', 'aac', '-b:a', reduction ? '128k' : '192k')
   args.push(options.outputPath ?? path.join(options.outputDir, options.outputFileName + '.mp4'))
@@ -307,7 +309,7 @@ async function runGif(
   const videoFilter = cropFilter(normalizedCrop)
   const scaleFilter = `scale=${scale}:-1:flags=lanczos`
   const gifFilter = [speedFilter, 'fps=' + baseFps, videoFilter, scaleFilter].filter(Boolean).join(',')
-  const palettePath = path.join(os.tmpdir(), `daxil_palette_${Date.now()}.png`)
+  const palettePath = path.join(tempDir('scratch'), `daxil_palette_${Date.now()}.png`)
   const outputPath = options.outputPath ?? path.join(options.outputDir, options.outputFileName + '.gif')
 
   // Pass 1: generate palette
@@ -352,7 +354,7 @@ export async function gifPreview(
   ffmpegPath: string
 ): Promise<string> {
   if (options.clips?.length) {
-    const outputPath = path.join(os.tmpdir(), `daxil_preview_${Date.now()}.gif`)
+    const outputPath = path.join(tempDir('scratch'), `daxil_preview_${Date.now()}.gif`)
     await runFFmpeg({ ...options, outputPath, gifScale: 320 }, 0, durationSeconds, videoWidth, videoHeight, ffmpegPath, () => {})
     const data = fs.readFileSync(outputPath)
     try { fs.unlinkSync(outputPath) } catch { /* ignore */ }
@@ -368,8 +370,8 @@ export async function gifPreview(
   const vf = cropFilter(normalizedCrop)
   const scaleFilter = `scale=${previewScale}:-1:flags=lanczos`
   const gifFilter = [speedFilter, 'fps=' + baseFps, vf, scaleFilter].filter(Boolean).join(',')
-  const palettePath = path.join(os.tmpdir(), `daxil_prev_palette_${Date.now()}.png`)
-  const outputPath = path.join(os.tmpdir(), `daxil_preview_${Date.now()}.gif`)
+  const palettePath = path.join(tempDir('scratch'), `daxil_prev_palette_${Date.now()}.png`)
+  const outputPath = path.join(tempDir('scratch'), `daxil_preview_${Date.now()}.gif`)
 
   const paletteArgs = ['-y']
   if (hasTrim) paletteArgs.push('-ss', trim.startSeconds.toString(), '-to', trim.endSeconds.toString())
@@ -392,7 +394,7 @@ export async function gifPreview(
 function writeTextImages(options: ExportOptions): { options: ExportOptions; cleanup: () => void } {
   const images = Object.entries(options.textImages ?? {})
   if (!images.length) return { options, cleanup: () => {} }
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'daxil-text-'))
+  const directory = fs.mkdtempSync(path.join(tempDir('scratch'), 'daxil-text-'))
   const textImages: Record<string, string> = {}
   images.forEach(([id, url], index) => {
     const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(url)

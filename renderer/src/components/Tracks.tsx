@@ -86,6 +86,8 @@ export default function Tracks({ kind, tracks, clips, media, span, selectedIds, 
             {kind === 'audio' && <AudioLayer clip={clip} asset={asset} time={time} playing={playing} rate={rate} muted={muteAll || disabled} />}
             <span className="clip-trim start" data-edge="start" />
             <span className="clip-name">{clip.muted && kind === 'audio' ? '∅ ' : ''}{kind === 'text' ? <><b className="clip-text-glyph">T</b>{name}</> : assetName(asset)}</span>
+            {clip.crop && <span className="clip-flag" title="Cropped on its own">Crop</span>}
+            {clip.zoom && <span className="clip-flag" title="Zooms in">Zoom</span>}
             {clipSpeed(clip) !== 1 && <span className="clip-speed" title={`Plays at ${clipSpeed(clip)}× speed`}>{clipSpeed(clip)}×</span>}
             <span className="clip-trim end" data-edge="end" />
           </div>

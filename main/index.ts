@@ -1,10 +1,11 @@
-import { app, BrowserWindow, ipcMain, protocol } from 'electron'
+import { app, BrowserWindow, ipcMain, protocol, session } from 'electron'
 import * as path from 'path'
 import * as fs from 'fs'
 import { checkUpdatesOnStartup, registerIpcHandlers } from './ipc'
 import { initUpdater } from './updater'
-import { discardAllFor, discardEverything, sweepStaleDownloads } from './tempDownloads'
-import { discardProxies, sweepStaleProxies } from './previewProxy'
+import { discardAllFor, discardEverything } from './tempDownloads'
+import { discardProxies } from './previewProxy'
+import { TEMP_ROOT, discardArea, discardRun, sweepDeadRuns, sweepLegacy } from './sessionTemp'
 
 function getMimeType(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase()
@@ -46,6 +47,8 @@ function createWindow(): void {
   })
 
   win.setMenuBarVisibility(false)
+  // A link or picture dropped where nothing handles it must never navigate the window away from the editor.
+  win.webContents.on('will-navigate', (event, url) => { if (url.split('#')[0] !== win.webContents.getURL().split('#')[0]) event.preventDefault() })
   // Show once the first frame (already in the saved theme) is painted, not the blank window.
   win.once('ready-to-show', () => win.show())
   // Closing a window ends its project, so its link downloads go with it.
@@ -135,8 +138,9 @@ app.whenReady().then(() => {
 
   registerIpcHandlers()
   initUpdater(checkUpdatesOnStartup)
-  sweepStaleDownloads()
-  sweepStaleProxies()
+  // Leftovers from runs that crashed or were killed, and from older versions.
+  sweepDeadRuns(TEMP_ROOT)
+  sweepLegacy(app.getPath('userData'))
   ipcMain.handle('window:new', () => {
     createWindow()
   })
@@ -147,8 +151,26 @@ app.whenReady().then(() => {
   })
 })
 
-app.on('will-quit', () => { discardEverything(); discardProxies() })
+// Nothing made while editing outlives DAXIL: pasted and dropped pictures, link downloads, preview
+// copies and renders all live in this run's temp folder, and web pictures fetched for a drop may sit
+// in Chromium's HTTP cache. The cache is cleared before windows close; files go once they have.
+let cacheCleared = false
+app.on('before-quit', event => {
+  if (cacheCleared) return
+  event.preventDefault()
+  const timeout = new Promise(resolve => setTimeout(resolve, 3000))
+  void Promise.race([session.defaultSession.clearCache(), timeout]).catch(() => {}).finally(() => {
+    cacheCleared = true
+    app.quit()
+  })
+})
+
+app.on('will-quit', () => { discardEverything(); discardProxies(); discardRun() })
 
 app.on('window-all-closed', () => {
+  // With no project open, nothing still needs the pictures, previews or copies (macOS keeps the app running).
+  discardProxies()
+  discardArea('pictures')
+  discardArea('scratch')
   if (process.platform !== 'darwin') app.quit()
 })

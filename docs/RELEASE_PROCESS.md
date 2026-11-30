@@ -4,15 +4,14 @@ This document describes the expected release process for DAXIL.
 
 ## Release Artifacts
 
-The GitHub Actions release workflow publishes these assets for each tagged version:
+The GitHub Actions release workflow publishes only what people download, plus the two update manifests installed copies need:
 
-- Windows x64 NSIS installer.
-- Windows x64 ZIP archive.
-- macOS arm64 (Apple Silicon) DMG.
-- macOS arm64 (Apple Silicon) ZIP archive.
-- Linux x64 AppImage.
-- Linux x64 tarball.
-- SHA-256 checksums file covering all assets.
+- `DAXIL-<version>-win-x64.exe`: Windows x64 NSIS installer.
+- `DAXIL-<version>-mac-arm64.dmg`: macOS arm64 (Apple Silicon) disk image.
+- `DAXIL-<version>-linux-x86_64.AppImage`: Linux x64 AppImage.
+- `latest.yml` and `latest-linux.yml`: read by the Windows installer and AppImage copies to update themselves (see below). Leave them in place; without them those copies stop finding updates.
+
+Nothing else is uploaded: no ZIP or tarball builds, no blockmaps (updates download the whole installer instead of a patch, which works the same), no `latest-mac.yml` (macOS checks the GitHub API) and no checksum file (each installer's SHA-512 is in its `latest*.yml`). Every extra file shows up on the release page and counts toward downloads.
 
 ## Versioning
 
@@ -68,9 +67,9 @@ gh workflow run release.yml --ref <branch>
 Installed copies update themselves from GitHub Releases, so users never need to revisit the releases page. Nothing extra is needed when releasing: pushing the version tag is enough.
 
 - `electron-builder.yml` has a `publish` block pointing at this repository. Packaging with `--publish never` still writes `latest.yml` (Windows), `latest-mac.yml` and `latest-linux.yml` into `dist/`, and bakes an `app-update.yml` into the app saying where to look.
-- The release workflow uploads those `latest*.yml` files and the `.blockmap` files next to the installers.
+- The release workflow uploads `latest.yml` and `latest-linux.yml` next to the installers. It doesn't upload `latest-mac.yml` or any `.blockmap`: macOS doesn't use them, and without a blockmap electron-updater downloads the full installer.
 - On start (and from **Settings → General → Updates**), the app reads the `latest*.yml` for its platform. If the version is newer, the user can download it in the background and restart to install. See `main/updater.ts`.
-- Windows installer and Linux AppImage copies install updates themselves. macOS builds are unsigned, which macOS doesn't allow to self-update, so they (and the Windows ZIP and Linux tarball) only check the latest release's version via the GitHub API and offer to open the download.
+- Windows installer and Linux AppImage copies install updates themselves. macOS builds are unsigned, which macOS doesn't allow to self-update, so they (and Windows ZIP or Linux tarball copies of 0.5.0 and older) only check the latest release's version via the GitHub API and offer to open the download.
 
 Things that break updates:
 

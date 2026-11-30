@@ -1,14 +1,12 @@
 import { spawn } from 'child_process'
 import * as fs from 'fs'
-import * as os from 'os'
 import * as path from 'path'
+import { RUN_DIR, removePath } from './sessionTemp.ts'
 
 // Some sources play fine in FFmpeg but not in Chromium's <video>: iPhone HEVC/HDR files (their edit
 // lists trip Chromium's demuxer), ProRes, Motion JPEG… For those the preview uses a light H.264 copy.
-// Export always reads the original. Copies live in a per-run temp folder that is removed on quit.
-export const PROXY_ROOT = path.join(os.tmpdir(), 'daxil-proxies')
-const runDir = path.join(PROXY_ROOT, `run-${process.pid}-${Date.now().toString(36)}`)
-const STALE_MS = 12 * 60 * 60 * 1000
+// Export always reads the original. Copies live in this run's temp folder and are removed on quit.
+const runDir = path.join(RUN_DIR, 'proxies')
 const jobs = new Map<string, Promise<string>>()
 
 const isGif = (file: string) => path.extname(file).toLowerCase() === '.gif'
@@ -57,15 +55,6 @@ export function makePreviewProxy(input: string, ffmpegPath: string): Promise<str
 }
 
 export function discardProxies(): void {
-  try { fs.rmSync(runDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) } catch { /* ignore */ }
-}
-
-export function sweepStaleProxies(now = Date.now()): void {
-  let entries: string[] = []
-  try { entries = fs.readdirSync(PROXY_ROOT) } catch { return }
-  for (const name of entries) {
-    const dir = path.join(PROXY_ROOT, name)
-    if (!name.startsWith('run-') || dir === runDir) continue
-    try { if (now - fs.statSync(dir).mtimeMs > STALE_MS) fs.rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ }
-  }
+  jobs.clear()
+  removePath(runDir)
 }

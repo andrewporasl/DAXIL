@@ -12,31 +12,32 @@ import Inspector from './components/Inspector'
 import ClipProperties from './components/ClipProperties'
 import LinkModal from './components/LinkModal'
 import LinkBox from './components/LinkBox'
-import CompressionPresets from './components/CompressionPresets'
+import LayersPanel from './components/LayersPanel'
 import ExportPanel from './components/ExportPanel'
 import ProgressPanel from './components/ProgressPanel'
 import ResultPanel from './components/ResultPanel'
+import ConvertedModal from './components/ConvertedModal'
 import SettingsModal from './components/SettingsModal'
 import PreviewModal, { type VideoPreview } from './components/PreviewModal'
 import Icon from './components/Icon'
-import { clipFromAsset, clipLength, compactTracks, DEFAULT_IMAGE_SECONDS, DEFAULT_TEXT_SECONDS, freeTrack, insertAssets, pasteClips, removeMedia, selectClips, splitAt, textClip, timelineEnd, toggleTrack, trackCount, type Placement } from './lib/edit'
+import { clipFromAsset, clipLength, compactTracks, DEFAULT_IMAGE_SECONDS, DEFAULT_TEXT_SECONDS, freeTrack, cropClipTo, insertAssets, layersAt, pasteClips, removeMedia, restackClip, selectClips, splitAt, textClip, timelineEnd, toggleTrack, type Placement, type Restack } from './lib/edit'
 import { renderTextImages } from './lib/text'
 import { MEDIA_EXTENSIONS } from './lib/timeline'
+import { copiedGifAddress, dropPlan, isOutsideDrag, readDrop, type DropData } from './lib/drop'
 import { pasteAction } from './lib/paste'
 import { formatDuration } from './lib/sizeEstimator'
 import { assetName, canPreviewVideo } from './lib/media'
+import { clipRotation } from '@shared/transform'
 import { useUpdateStatus } from './lib/updates'
 
 type ExportState = 'idle' | 'running' | 'done' | 'error'
-type ThemeName = 'cloud' | 'mint' | 'rose' | 'amber' | 'mist' | 'sage' | 'blush' | 'linen'
-type Snapshot = { clips: Clip[]; media: MediaAsset[] }
+type ThemeName = 'dark' | 'light'
+// crop: the frame crop to put back, kept only by steps that changed it (cropping a single clip).
+type Snapshot = { clips: Clip[]; media: MediaAsset[]; crop?: CropSelection }
 const TIMELINE_HEIGHT_KEY = 'daxil-timeline-height'
 
-const THEME_GROUPS: Array<{ label: string; themes: Array<{ id: ThemeName; label: string }> }> = [
-  { label: 'Dark', themes: [{ id: 'cloud', label: 'Cloud' }, { id: 'mint', label: 'Mint' }, { id: 'rose', label: 'Rose' }, { id: 'amber', label: 'Amber' }] },
-  { label: 'Light', themes: [{ id: 'mist', label: 'Mist' }, { id: 'sage', label: 'Sage' }, { id: 'blush', label: 'Blush' }, { id: 'linen', label: 'Linen' }] }
-]
-const THEMES = THEME_GROUPS.flatMap(group => group.themes)
+// Earlier versions had named colour themes; the light ones carry over as light, the rest as dark.
+const LIGHT_THEMES = ['light', 'mist', 'sage', 'blush', 'linen']
 
 function clamp(value: number, low: number, high: number): number {
   return Math.max(low, Math.min(high, value))
@@ -98,14 +99,13 @@ export default function App() {
   const [exportError, setExportError] = useState<string | null>(null)
 
   const [showSettings, setShowSettings] = useState(false)
-  const [pendingLink, setPendingLink] = useState<{ url: string; quick?: ExportMode } | null>(null)
+  const [pendingLink, setPendingLink] = useState<{ url: string } | null>(null)
   // A link conversion's result has nothing to do with the project's downloads, so it never offers to delete them.
   const [resultIsConversion, setResultIsConversion] = useState(false)
   const update = useUpdateStatus()
   const updateWaiting = update && (update.state === 'ready' || (update.state === 'available' && update.mode !== 'dev'))
   const [theme, setTheme] = useState<ThemeName>(() => {
-    const saved = window.localStorage.getItem('daxil-theme')
-    return THEMES.some(item => item.id === saved) ? saved as ThemeName : 'cloud'
+    try { return LIGHT_THEMES.includes(window.localStorage.getItem('daxil-theme') ?? '') ? 'light' : 'dark' } catch { return 'dark' }
   })
   const [importing, setImporting] = useState(false)
   const [fileDrag, setFileDrag] = useState(false)
@@ -119,7 +119,7 @@ export default function App() {
   const [measurement, setMeasurement] = useState<{ key: string; bytes: number } | null>(null)
   const isBusy = importing || measuring || isGeneratingGifPreview || isGeneratingVideoPreview || exportState === 'running' || loadingMeta || downloading
 
-  useEffect(() => { window.localStorage.setItem('daxil-theme', theme) }, [theme])
+  useEffect(() => { try { window.localStorage.setItem('daxil-theme', theme) } catch { /* private mode */ } }, [theme])
   useEffect(() => { try { window.localStorage.setItem(TIMELINE_HEIGHT_KEY, String(timelineHeight)) } catch { /* private mode */ } }, [timelineHeight])
   useEffect(() => window.electronAPI.onDownloadProgress(setDownloadProgress), [])
   useEffect(() => {
@@ -135,7 +135,7 @@ export default function App() {
   }, [])
 
   // ---------- history ----------
-  const commit = useCallback((proposed: Clip[], nextMedia = media) => {
+  const commit = useCallback((proposed: Clip[], nextMedia = media, cropBefore?: CropSelection) => {
     if (proposed === clips && nextMedia === media) return
     // Tracks never keep empty rows below used ones, so clips can't leapfrog their way upward forever.
     const { clips: nextClips, remap } = compactTracks(proposed)
@@ -144,27 +144,30 @@ export default function App() {
       setHiddenVideoTracks(follow('video'))
       setMutedAudioTracks(follow('audio'))
     }
-    setHistory(items => [...items, { clips, media }])
+    setHistory(items => [...items, { clips, media, ...(cropBefore ? { crop: cropBefore } : {}) }])
     setFuture([])
     setClips(nextClips)
     if (nextMedia !== media) setMedia(nextMedia)
     setVideoCurrentTime(time => Math.min(time, Math.max(0, timelineEnd(nextClips))))
   }, [clips, media])
   const restore = (snapshot: Snapshot) => {
+    if (snapshot.crop) setCrop(snapshot.crop)
     setClips(snapshot.clips); setMedia(snapshot.media)
     setVideoCurrentTime(time => Math.min(time, Math.max(0, timelineEnd(snapshot.clips))))
     setSelectedIds(ids => ids.filter(id => snapshot.clips.some(clip => clip.id === id)))
   }
   const handleUndo = useCallback(() => {
     if (!history.length) return
-    setFuture(items => [{ clips, media }, ...items])
-    restore(history[history.length - 1]); setHistory(history.slice(0, -1))
-  }, [history, clips, media])
+    const target = history[history.length - 1]
+    setFuture(items => [{ clips, media, ...(target.crop ? { crop } : {}) }, ...items])
+    restore(target); setHistory(history.slice(0, -1))
+  }, [history, clips, media, crop])
   const handleRedo = useCallback(() => {
     if (!future.length) return
-    setHistory(items => [...items, { clips, media }])
-    restore(future[0]); setFuture(future.slice(1))
-  }, [future, clips, media])
+    const target = future[0]
+    setHistory(items => [...items, { clips, media, ...(target.crop ? { crop } : {}) }])
+    restore(target); setFuture(future.slice(1))
+  }, [future, clips, media, crop])
 
   // ---------- selection ----------
   const handleSelect = useCallback((id: string, mode: SelectMode = 'replace') => {
@@ -307,10 +310,30 @@ export default function App() {
   }
   const handleRenameMedia = (id: string, name: string) => commit(clips, media.map(asset => asset.id === id ? { ...asset, name } : asset))
 
-  // Files dropped anywhere in the window are imported; the timeline handles its own drops so it can place them.
+  // Something dragged in from outside: files, or a picture or link from a web browser. Each way of
+  // reading the drop is tried in turn (see dropPlan) until one gives media.
+  const dropIn = async (drop: { files: File[]; data: DropData }, placement?: Placement) => {
+    let failure: unknown = null
+    for (const step of dropPlan(drop.data)) {
+      if (step.kind === 'link') { requestLink(step.url); return }
+      setImporting(true)
+      try {
+        const paths = step.kind === 'files'
+          ? [...await window.electronAPI.keepDroppedFiles(step.paths), ...await Promise.all(step.pictures.map(async index => window.electronAPI.savePastedImage(new Uint8Array(await drop.files[index].arrayBuffer()), drop.files[index].type)))]
+          : [await window.electronAPI.fetchDroppedPicture(step.url, step.referrer)]
+        await importPathsRef.current(paths, placement)
+        return
+      } catch (error) { failure = error } finally { setImporting(false) }
+    }
+    if (failure) setMetaError(`Couldn't add that picture. ${errorText(failure)}`)
+  }
+  const dropInRef = useRef(dropIn)
+  dropInRef.current = dropIn
+
+  // Drops anywhere in the window are imported; the timeline handles its own drops so it can place them.
   useEffect(() => {
     let depth = 0
-    const hasFiles = (event: DragEvent) => Boolean(event.dataTransfer?.types.includes('Files'))
+    const hasFiles = (event: DragEvent) => Boolean(event.dataTransfer && isOutsideDrag(event.dataTransfer.types))
     const enter = (event: DragEvent) => { if (hasFiles(event)) { depth++; setFileDrag(true) } }
     const leave = (event: DragEvent) => { if (hasFiles(event) && --depth <= 0) { depth = 0; setFileDrag(false) } }
     const over = (event: DragEvent) => { if (hasFiles(event)) { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy' } }
@@ -318,8 +341,7 @@ export default function App() {
     const drop = (event: DragEvent) => {
       if (!hasFiles(event) || !event.dataTransfer) return
       event.preventDefault()
-      const paths = Array.from(event.dataTransfer.files, file => window.electronAPI.getPathForFile(file)).filter(Boolean)
-      if (paths.length) void importPathsRef.current(paths)
+      void dropInRef.current(readDrop(event.dataTransfer, window.electronAPI.getPathForFile))
     }
     window.addEventListener('dragenter', enter); window.addEventListener('dragleave', leave); window.addEventListener('dragover', over)
     window.addEventListener('drop', reset, true); window.addEventListener('drop', drop)
@@ -377,7 +399,7 @@ export default function App() {
     }
   }
   // Every link (pasted anywhere or typed in the link box) asks first: edit it or just convert it.
-  const requestLink = (url: string, quick?: ExportMode) => { if (!downloading && exportState !== 'running') setPendingLink({ url: url.trim(), quick }) }
+  const requestLink = (url: string) => { if (!downloading && exportState !== 'running') setPendingLink({ url: url.trim() }) }
   const handleLinkAddRef = useRef(requestLink)
   handleLinkAddRef.current = requestLink
   useEffect(() => {
@@ -412,6 +434,32 @@ export default function App() {
     setSelectedIds(copies.map(clip => clip.id))
   }
   const handleClipsChange = useCallback((next: Clip[]) => commit(next), [commit])
+  // The frame crop becomes one clip's own crop (C): just that cut is cropped, the export frame isn't.
+  // The frame crop is cleared, and undo brings it back along with the uncropped clip.
+  const handleCropClip = (id: string): boolean => {
+    const clip = clips.find(item => item.id === id)
+    if (!project || !clip || !crop.enabled) return false
+    if (clipRotation(clip)) { setMetaError('Turn the clip upright before cropping it on its own.'); return false }
+    const asset = media.find(item => item.id === clip.mediaId)
+    const aspect = asset && asset.metadata.width > 0 && asset.metadata.height > 0 ? asset.metadata.height / asset.metadata.width : project.height / project.width
+    const next = cropClipTo(clip, { x: crop.x / project.width, y: crop.y / project.height, width: crop.width / project.width, height: crop.height / project.height }, aspect, project.height / project.width)
+    if (!next) { setMetaError("The crop box doesn't cover that clip."); return false }
+    commit(clips.map(item => item.id === id ? next : item), media, crop)
+    setCrop(current => ({ ...current, enabled: false }))
+    return true
+  }
+  // Bring forward / send backward. A clip under the playhead moves past the layers seen with it there.
+  const restack = (ids: string[], move: Restack) => {
+    const moving = clips.filter(clip => ids.includes(clip.id) && clip.kind !== 'audio')
+      .sort((a, b) => move === 'front' || move === 'forward' ? b.track - a.track : a.track - b.track)
+    let next = clips
+    for (const clip of moving) {
+      const current = next.find(item => item.id === clip.id)!
+      const showing = videoCurrentTime >= current.timelineStart - 1e-6 && videoCurrentTime < current.timelineStart + clipLength(current) - 1e-6
+      next = restackClip(next, clip.id, move, showing ? videoCurrentTime : undefined)
+    }
+    if (next !== clips) commit(next)
+  }
   // New text goes at the playhead on the lowest text track with room for it.
   const handleAddText = () => {
     if (!project) return
@@ -446,9 +494,10 @@ export default function App() {
   }
   // Pasted media lands at the playhead on the lowest video track with room, like a dropped file.
   // Raw pictures (a screenshot, "Copy image") are saved as files first so the project can point at them.
-  const pasteMedia = async (paths: string[], pictures: File[]) => {
+  const pasteMedia = async (paths: string[], pictures: File[], gif: string | null) => {
     try {
-      const saved = await Promise.all(pictures.map(async file => window.electronAPI.savePastedImage(new Uint8Array(await file.arrayBuffer()), file.type)))
+      const animated = gif ? await window.electronAPI.fetchDroppedPicture(gif).catch(() => null) : null
+      const saved = animated ? [animated] : await Promise.all(pictures.map(async file => window.electronAPI.savePastedImage(new Uint8Array(await file.arrayBuffer()), file.type)))
       const time = videoCurrentTime
       await importPaths([...paths, ...saved], { kind: 'video', track: freeTrack(clips, 'video', time, DEFAULT_IMAGE_SECONDS), time })
     } catch (error) { setMetaError(`Couldn't paste that. ${errorText(error)}`) }
@@ -461,7 +510,7 @@ export default function App() {
     if (!action) return false
     if (action.kind === 'clips') handlePaste()
     else if (action.kind === 'link') requestLink(action.url)
-    else void pasteMedia(action.paths, action.pictures.map(index => files[index]))
+    else void pasteMedia(action.paths, action.pictures.map(index => files[index]), action.pictures.length ? copiedGifAddress(data?.getData('text/html') ?? '') : null)
     return true
   }
   const pasteRef = useRef(pasteFromClipboard)
@@ -477,6 +526,11 @@ export default function App() {
       else if ((event.ctrlKey || event.metaKey) && (key === 'c' || key === 'x') && selectedIds.length && !window.getSelection()?.toString()) { event.preventDefault(); handleCopy(key === 'x') }
       else if ((event.ctrlKey || event.metaKey) && key === 'z') { event.preventDefault(); if (event.shiftKey) handleRedo(); else handleUndo() }
       else if ((event.ctrlKey || event.metaKey) && key === 'y') { event.preventDefault(); handleRedo() }
+      else if ((event.ctrlKey || event.metaKey) && (event.code === 'BracketRight' || event.code === 'BracketLeft') && selectedIds.length) {
+        event.preventDefault()
+        const up = event.code === 'BracketRight'
+        restack(selectedIds, event.shiftKey ? (up ? 'front' : 'back') : (up ? 'forward' : 'backward'))
+      }
       else if (!event.ctrlKey && !event.metaKey && key === 's') { event.preventDefault(); handleSplit() }
       else if (!event.ctrlKey && !event.metaKey && (event.key === 'Delete' || event.key === 'Backspace')) { event.preventDefault(); handleRemoveSelected() }
     }
@@ -505,6 +559,7 @@ export default function App() {
   const estimateKey = JSON.stringify(exportOptions)
   const measuredSize = measurement?.key === estimateKey ? measurement.bytes : null
   const estimatedSize = sourceMeta ? exportPlan(exportOptions, sourceMeta).targetBytes : null
+  const compressionSizes = sourceMeta ? Object.fromEntries((['none', '25', '50', '75', '90'] as CompressionLevel[]).map(level => [level, exportPlan({ ...exportOptions, mode: 'video', compressionLevel: level }, sourceMeta).targetBytes])) : {}
   // Text is drawn here, with the same code as the preview, and sent along as images.
   const withText = async (options: ExportOptions): Promise<ExportOptions> => {
     if (options.mode === 'audio' || !project || !options.clips?.some(clip => clip.kind === 'text')) return options
@@ -565,21 +620,23 @@ export default function App() {
 
   const mediaPanel = <>
     <LinkBox busy={downloading || exportState === 'running'} progress={downloadProgress} error={downloadError}
-      onAdd={requestLink} onGif={url => requestLink(url, 'gif')} onCancel={() => void window.electronAPI.cancelDownload()} />
+      onAdd={requestLink} onCancel={() => void window.electronAPI.cancelDownload()} />
     <MediaPool media={media} usage={usage} onImport={handleImportMedia} onInsert={ids => handleInsertMedia(ids)} onRemove={handleRemoveMedia} onRename={handleRenameMedia} busy={isBusy} />
-    {loadingMeta && <div className="surface-note panel-note">Reading file metadata and building thumbnails…</div>}
-    {preparing.length > 0 && <div className="surface-note panel-note" role="status">Preparing a preview of {preparing.join(', ')}… (this format can't play directly; export uses the original)</div>}
+    {loadingMeta && <div className="surface-note panel-note" role="status">Importing…</div>}
+    {preparing.length > 0 && <div className="surface-note panel-note" role="status" title="This format can't play directly; export uses the original">Preparing preview of {preparing.join(', ')}…</div>}
     {metaError && <div className="panel-note panel-note-error" role="alert">{metaError}<button className="icon-button" onClick={() => setMetaError(null)} aria-label="Dismiss"><Icon name="x" size={12} /></button></div>}
   </>
 
+  const selectedClip = selectedIds.length === 1 ? clips.find(clip => clip.id === selectedIds[0] && clip.kind !== 'text') : undefined
+  const layers = project ? layersAt(clips.filter(clip => clip.kind !== 'video' || !hiddenVideoTracks.includes(clip.track)), videoCurrentTime) : []
   const inspector = <Inspector
-    hasProject={Boolean(project)}
-    clip={<ClipProperties clips={clips} media={media} selectedIds={selectedIds} projectRate={playbackRate}
+    clip={selectedClip && <ClipProperties clip={selectedClip} asset={media.find(item => item.id === selectedClip.mediaId)}
       onChange={next => commit(clips.map(clip => clip.id === next.id ? next : clip))} />}
-    compression={sourceMeta && <CompressionPresets metadata={sourceMeta} options={exportOptions} selected={compressionLevel} onChange={setCompressionLevel} />}
+    layers={layers.length > 1 && <LayersPanel layers={layers} media={media} selectedIds={selectedIds}
+      onSelect={id => handleSelect(id, 'replace')} onRestack={(id, move) => restack([id], move)} />}
     deliver={<>
       <ExportPanel
-        mode={effectiveMode} soundOnly={audioOnly} muteAudio={muteAudio} mp3Bitrate={mp3Bitrate} gifScale={gifScale} gifFps={gifFps}
+        mode={effectiveMode} soundOnly={audioOnly} muteAudio={muteAudio} compression={compressionLevel} compressionSizes={compressionSizes} onCompressionChange={setCompressionLevel} mp3Bitrate={mp3Bitrate} gifScale={gifScale} gifFps={gifFps}
         estimatedSizeBytes={measuredSize ?? estimatedSize} measured={measuredSize !== null}
         onMeasure={handleMeasure} onCancelMeasure={() => { measureCancelled.current = true; void window.electronAPI.cancelFFmpeg() }} measuring={measuring}
         outputDir={outputDir} onModeChange={setExportMode} onMuteAudioChange={setMuteAudio} onMp3BitrateChange={setMp3Bitrate} onGifScaleChange={setGifScale} onGifFpsChange={setGifFps} onOutputDirChange={setOutputDir}
@@ -588,8 +645,8 @@ export default function App() {
         disabled={!project || clips.length === 0 || measuring || isGeneratingGifPreview || isGeneratingVideoPreview}
       />
       {exportState === 'running' && <ProgressPanel progress={progress} logLines={ffmpegLog} onCancel={handleCancel} exporting={true} />}
-      {exportState === 'done' && result && <ResultPanel result={result} onOpenFolder={() => window.electronAPI.openFolder(result.outputPath)} onReset={handleReset}
-        downloads={resultIsConversion ? 0 : downloadedMedia.length} onDeleteDownloads={handleDeleteDownloads} />}
+      {exportState === 'done' && result && !resultIsConversion && <ResultPanel result={result} onOpenFolder={() => window.electronAPI.openFolder(result.outputPath)} onReset={handleReset}
+        downloads={downloadedMedia.length} onDeleteDownloads={handleDeleteDownloads} />}
       {exportState === 'error' && exportError && (
         <div className="card" style={{ borderColor: 'var(--danger)' }}>
           <div className="section-title" style={{ marginBottom: 6, color: 'var(--danger)' }}>Export error</div>
@@ -605,23 +662,15 @@ export default function App() {
       <header className="app-header">
         <div className="brand-lockup">
           <img src={brandIcon} alt="" className="brand-icon" />
-          <div className="brand-copy">
-            <div className="brand-wordmark">DAXIL</div>
-            <div className="brand-subtitle">{project ? `${project.width} × ${project.height} · ${project.fps} fps · ${trackCount(clips, 'video') - 1}V / ${trackCount(clips, 'audio') - 1}A${clips.some(clip => clip.kind === 'text') ? ` / ${trackCount(clips, 'text') - 1}T` : ''}` : 'Trim, stack, compress and export local video.'}</div>
-          </div>
+          <div className="brand-wordmark">DAXIL</div>
         </div>
         <div className="app-actions">
-          <label className="theme-picker" aria-label="Theme">
-            <span>Theme</span>
-            <select className="theme-select" value={theme} onChange={event => setTheme(event.target.value as ThemeName)}>
-              {THEME_GROUPS.map(group => <optgroup key={group.label} label={group.label}>{group.themes.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</optgroup>)}
-            </select>
-          </label>
-          <button className="icon-button" onClick={() => void window.electronAPI.openNewWindow()} aria-label="New window" title="New window"><Icon name="window" /></button>
           {updateWaiting && <button className="update-pill" onClick={() => setShowSettings(true)} title="Open Settings to update">
-            {update.state === 'ready' ? `Restart to update to ${update.version}` : `Update ${update.version} available`}
+            {update.state === 'ready' ? `Restart to update to ${update.version}` : `Update ${update.version}`}
           </button>}
-          <button className="icon-button" onClick={() => setShowSettings(true)} aria-label="Settings" title="Settings"><Icon name="settings" /></button>
+          <button className="icon-button" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={theme === 'dark' ? 'Light theme' : 'Dark theme'} title={theme === 'dark' ? 'Light theme' : 'Dark theme'}><Icon name={theme === 'dark' ? 'sun' : 'moon'} size={15} /></button>
+          <button className="icon-button" onClick={() => void window.electronAPI.openNewWindow()} aria-label="New window" title="New window"><Icon name="window" size={15} /></button>
+          <button className="icon-button" onClick={() => setShowSettings(true)} aria-label="Settings" title="Settings"><Icon name="settings" size={15} /></button>
         </div>
       </header>
 
@@ -631,17 +680,18 @@ export default function App() {
         crop={crop} currentTime={videoCurrentTime} playbackRate={playbackRate}
         canUndo={history.length > 0} canRedo={future.length > 0}
         onClipsChange={handleClipsChange} onSelect={handleSelect} onMarqueeSelect={handleMarqueeSelect} onClearSelection={handleClearSelection}
-        onTimeUpdate={setVideoCurrentTime} onSplit={handleSplit} onRemoveSelected={handleRemoveSelected} onDuplicate={handleDuplicate} onAddText={handleAddText}
+        onTimeUpdate={setVideoCurrentTime} onSplit={handleSplit} onRemoveSelected={handleRemoveSelected} onDuplicate={handleDuplicate} onAddText={handleAddText} onRestack={move => restack(selectedIds, move)} onCropClip={handleCropClip}
         onUndo={handleUndo} onRedo={handleRedo}
-        onInsertMedia={handleInsertMedia} onDropFiles={(paths, placement) => void importPaths(paths, placement)}
+        onInsertMedia={handleInsertMedia} onDropData={(drop, placement) => void dropIn(drop, placement)}
         onToggleVideoTrack={track => setHiddenVideoTracks(list => toggleTrack(list, track))} onToggleAudioTrack={track => setMutedAudioTracks(list => toggleTrack(list, track))}
         onCropChange={handleCropChange} onProjectChange={handleProjectChange} onPlaybackRateChange={setPlaybackRate} onImport={handleImportMedia}
         mediaPanel={mediaPanel} inspector={inspector} timelineHeight={timelineHeight} onTimelineHeightChange={setTimelineHeight} previewPaths={previewPaths}
       />
 
-      {fileDrag && <div className="file-drop-overlay" aria-hidden="true"><div><Icon name="plus" size={22} /><span>Drop to add media</span></div></div>}
+      {fileDrag && <div className="file-drop-overlay" aria-hidden="true"><div><Icon name="plus" size={20} /><span>Drop to add</span></div></div>}
+      {exportState === 'done' && result && resultIsConversion && <ConvertedModal result={result} onReveal={() => void window.electronAPI.openFolder(result.outputPath)} onClose={handleReset} />}
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
-      {pendingLink && <LinkModal url={pendingLink.url} quick={pendingLink.quick} defaultFormat={exportMode}
+      {pendingLink && <LinkModal url={pendingLink.url} defaultFormat={exportMode}
         onPool={() => { const { url } = pendingLink; setPendingLink(null); void handleLinkAdd(url) }}
         onConvert={(mode, name) => { const { url } = pendingLink; setPendingLink(null); void handleLinkConvert(url, mode, name) }}
         onClose={() => setPendingLink(null)} />}

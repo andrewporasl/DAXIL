@@ -1,7 +1,5 @@
 import React, { useRef } from 'react'
-import type { Clip, CropSelection, TextStyle } from '@shared/types'
-import { FULL_FRAME, PIP_FRAME, turnClip } from '../lib/edit'
-import { clipRotation, normalizeDegrees } from '@shared/transform'
+import type { Clip, ClipZoom, CropSelection, TextStyle } from '@shared/types'
 import { fontFamily, TEXT_FONTS } from '../lib/text'
 
 function clamp(value: number, low: number, high: number): number {
@@ -24,29 +22,6 @@ export function Field({ label, value, min, max, step, suffix, title, onChange }:
     <input type="number" value={Math.round(value * 100) / 100} min={min} max={max} step={step} onChange={event => set(Number(event.target.value))} />
     {suffix && <span className="tool-field-suffix">{suffix}</span>}
   </label>
-}
-
-// Clip transforms are stored as fractions (0–1); the strip shows them as whole percents.
-export function TransformStrip({ clip, onChange }: { clip: Clip | null; onChange: (clip: Clip) => void }) {
-  if (!clip) return <div className="tool-strip"><span className="tool-strip-tag">Transform</span><span className="tool-strip-hint">Select a video clip to move or resize it, or a text clip to edit it.</span></div>
-  const update = (patch: Partial<Clip>) => onChange({ ...clip, ...patch })
-  const pct = (key: 'scale' | 'x' | 'y' | 'opacity' | 'volume', label: string, min: number, max: number, title?: string) =>
-    <Field label={label} value={clip[key] * 100} min={min} max={max} step={1} suffix="%" title={title} onChange={value => update({ [key]: value / 100 })} />
-  return <div className="tool-strip">
-    <span className="tool-strip-tag">Transform · V{clip.track + 1}</span>
-    {pct('scale', 'Size', 5, 100)}
-    {pct('x', 'X', -50, 100, 'Left edge')}
-    {pct('y', 'Y', -50, 100, 'Top edge')}
-    {pct('opacity', 'Opacity', 0, 100)}
-    <Field label="Rotate" value={clipRotation(clip)} min={-180} max={180} step={1} suffix="°" title="Degrees clockwise" onChange={value => update({ rotation: normalizeDegrees(value) })} />
-    <div className="tool-segment" role="group" aria-label="Rotate">
-      <button onClick={() => onChange(turnClip(clip, -90))} title="Rotate left 90°" aria-label="Rotate left 90°">↺ 90°</button>
-      <button onClick={() => onChange(turnClip(clip, 90))} title="Rotate right 90°" aria-label="Rotate right 90°">↻ 90°</button>
-    </div>
-    <span className="tool-strip-spacer" />
-    <button className="tool-chip" onClick={() => update(FULL_FRAME)}>Fill</button>
-    <button className="tool-chip" onClick={() => update(PIP_FRAME)} title="Picture-in-picture">Corner</button>
-  </div>
 }
 
 const TEXT_EFFECTS: Array<{ id: TextStyle['effect']; label: string; title: string }> = [
@@ -87,13 +62,33 @@ export function TextStrip({ clip, onChange }: { clip: Clip; onChange: (clip: Cli
   </div>
 }
 
+export const ZOOM_STYLES: Array<{ id: ClipZoom['style']; label: string; title: string }> = [
+  { id: 'punch', label: 'In & out', title: 'Zoom in at the start, hold, zoom back out at the end' },
+  { id: 'in', label: 'Push in', title: 'Slowly zoom in over the whole clip' },
+  { id: 'out', label: 'Pull out', title: 'Start zoomed in and slowly pull back over the whole clip' }
+]
+
+// The zoom tool: drag a box on the picture; pick how the clip moves into it.
+export function ZoomStrip({ zoom, onStyle, onRemove, onDone }: { zoom: ClipZoom | null; onStyle: (style: ClipZoom['style']) => void; onRemove: () => void; onDone: () => void }) {
+  return <div className="tool-strip">
+    <span className="tool-strip-tag">Zoom</span>
+    {zoom ? <div className="tool-segment" role="radiogroup" aria-label="Zoom style">
+      {ZOOM_STYLES.map(item => <button key={item.id} role="radio" aria-checked={zoom.style === item.id} className={zoom.style === item.id ? 'is-on' : ''} title={item.title} onClick={() => onStyle(item.id)}>{item.label}</button>)}
+    </div> : <span className="tool-strip-hint">Drag a box on the picture</span>}
+    <span className="tool-strip-spacer" />
+    {zoom && <button className="tool-chip" onClick={onRemove}>Remove</button>}
+    <button className="tool-chip is-primary" onClick={onDone}>Done</button>
+  </div>
+}
+
 const ASPECTS: Array<{ label: string; ratio: number | null }> = [
   { label: 'Free', ratio: null }, { label: '16:9', ratio: 16 / 9 }, { label: '1:1', ratio: 1 }, { label: '9:16', ratio: 9 / 16 }, { label: '4:5', ratio: 4 / 5 }
 ]
 
 const even = (value: number) => Math.max(2, Math.round(value / 2) * 2)
 
-export function CropStrip({ crop, frameWidth, frameHeight, onChange }: { crop: CropSelection; frameWidth: number; frameHeight: number; onChange: (crop: CropSelection) => void }) {
+// The crop box crops the whole export; "Crop clip" (C) gives it to just the selected clip instead.
+export function CropStrip({ crop, frameWidth, frameHeight, onChange, onCropClip }: { crop: CropSelection; frameWidth: number; frameHeight: number; onChange: (crop: CropSelection) => void; onCropClip?: () => void }) {
   // Resize around the current centre so the box doesn't jump.
   const resize = (width: number, height: number) => {
     const w = clamp(even(width), Math.min(32, frameWidth), frameWidth)
@@ -120,5 +115,6 @@ export function CropStrip({ crop, frameWidth, frameHeight, onChange }: { crop: C
     <span className="tool-strip-spacer" />
     <button className="tool-chip" onClick={() => onChange({ ...crop, enabled: true, x: Math.round((frameWidth - crop.width) / 2), y: Math.round((frameHeight - crop.height) / 2) })}>Center</button>
     <button className="tool-chip" onClick={() => onChange({ enabled: false, x: 0, y: 0, width: frameWidth, height: frameHeight })} title="Remove the crop">Reset</button>
+    {onCropClip && <button className="tool-chip is-primary" onClick={onCropClip} title="Crop only the selected clip, not the whole export">Crop clip <kbd>C</kbd></button>}
   </div>
 }

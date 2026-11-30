@@ -57,12 +57,6 @@ chmod +x DAXIL-<version>-linux-x86_64.AppImage
 ./DAXIL-<version>-linux-x86_64.AppImage
 ```
 
-A tarball is also published for users who prefer unpacked application directories:
-
-```text
-DAXIL-<version>-linux-x64.tar.gz
-```
-
 ## Runtime Dependencies
 
 Release builds bundle FFmpeg and FFprobe. End users do not need to install Node.js, FFmpeg, FFprobe, npm, or other developer tools.

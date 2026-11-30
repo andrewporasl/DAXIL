@@ -23,33 +23,30 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Only what people download, plus the update manifests installed copies read
+          # (latest.yml for the Windows installer, latest-linux.yml for the AppImage).
+          # macOS checks the GitHub API instead (it can't self-update unsigned), so it needs no manifest.
           - name: Windows x64
             os: windows-latest
             command: npm run package:win
             artifact: DAXIL-windows-x64
             files: |
               dist/*.exe
-              dist/*.zip
-              dist/*.blockmap
-              dist/latest*.yml
+              dist/latest.yml
           - name: macOS arm64
             os: macos-15
-            # The app and zip first; the DMG gets its own retried step below (scripts/build-mac-dmg.sh).
-            command: npm run release:assets && npm run build && npx electron-builder --mac zip --arm64 --publish never
+            # The app first; the DMG gets its own retried step below (scripts/build-mac-dmg.sh).
+            command: npm run release:assets && npm run build && npx electron-builder --mac dir --arm64 --publish never
             artifact: DAXIL-macos-arm64
             files: |
               dist/*.dmg
-              dist/*.zip
-              dist/*.blockmap
-              dist/latest*.yml
           - name: Linux x64
             os: ubuntu-latest
             command: npm run package:linux
             artifact: DAXIL-linux-x64
             files: |
               dist/*.AppImage
-              dist/*.tar.gz
-              dist/latest*.yml
+              dist/latest-linux.yml
 
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -123,11 +120,6 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
-
-      - name: Generate checksums
-        run: |
-          cd release-assets
-          sha256sum * > "DAXIL-${GITHUB_REF_NAME#v}-checksums.txt"
 
       - name: Attach assets to GitHub Release
         uses: softprops/action-gh-release@v2

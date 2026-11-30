@@ -1,14 +1,11 @@
 import * as fs from 'fs'
-import * as os from 'os'
 import * as path from 'path'
+import { RUN_DIR, folderUsage, removePath } from './sessionTemp.ts'
 
-// Link downloads are scratch media: they live in a per-run temp folder and are deleted when the
+// Link downloads are scratch media: they live in this run's temp folder and are deleted when the
 // user discards them, when their window closes, or when the app quits. Only files this module
 // handed out are ever deleted.
-export const DOWNLOADS_ROOT = path.join(os.tmpdir(), 'daxil-downloads')
-const ROOT = DOWNLOADS_ROOT
-const STALE_MS = 12 * 60 * 60 * 1000
-const sessionDir = path.join(ROOT, `run-${process.pid}-${Date.now().toString(36)}`)
+const sessionDir = path.join(RUN_DIR, 'downloads')
 const owned = new Map<number, Set<string>>() // webContents id → downloaded files
 
 export function downloadDirFor(ownerId: number): string {
@@ -43,37 +40,15 @@ export function discardAllFor(ownerId: number): void {
   const files = owned.get(ownerId)
   if (files) for (const filePath of files) remove(filePath)
   owned.delete(ownerId)
-  try { fs.rmSync(path.join(sessionDir, `w${ownerId}`), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) } catch { /* ignore */ }
+  removePath(path.join(sessionDir, `w${ownerId}`))
 }
 
 export function discardEverything(): void {
   for (const id of [...owned.keys()]) discardAllFor(id)
-  try { fs.rmSync(sessionDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) } catch { /* ignore */ }
+  removePath(sessionDir)
 }
 
-/** Clears folders left behind by runs that crashed or were killed (older than 12 hours). */
-export function sweepStaleDownloads(now = Date.now()): void {
-  let entries: string[] = []
-  try { entries = fs.readdirSync(ROOT) } catch { return }
-  for (const name of entries) {
-    const dir = path.join(ROOT, name)
-    if (!name.startsWith('run-') || dir === sessionDir) continue
-    try { if (now - fs.statSync(dir).mtimeMs > STALE_MS) fs.rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ }
-  }
-}
-
-/** Total size and file count of everything under the temporary downloads folder. */
+/** Total size and file count of this run's link downloads. */
 export function downloadsUsage(): { bytes: number; files: number } {
-  let bytes = 0, files = 0
-  const walk = (dir: string) => {
-    let entries: fs.Dirent[] = []
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name)
-      if (entry.isDirectory()) walk(full)
-      else { try { bytes += fs.statSync(full).size; files++ } catch { /* gone */ } }
-    }
-  }
-  walk(ROOT)
-  return { bytes, files }
+  return folderUsage(sessionDir)
 }

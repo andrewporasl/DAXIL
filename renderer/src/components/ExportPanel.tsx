@@ -1,5 +1,5 @@
 import React from 'react'
-import type { ExportMode, Mp3Bitrate, GifScale, GifFps } from '@shared/types'
+import type { CompressionLevel, ExportMode, Mp3Bitrate, GifScale, GifFps } from '@shared/types'
 import { formatBytes } from '../lib/sizeEstimator'
 import Icon from './Icon'
 
@@ -7,6 +7,10 @@ interface Props {
   mode: ExportMode
   soundOnly: boolean       // nothing visible on the timeline: MP3 is the only format
   muteAudio: boolean
+  compression: CompressionLevel
+  /** Estimated file size at each compression level (null where it depends on the video). */
+  compressionSizes: Partial<Record<CompressionLevel, number | null>>
+  onCompressionChange: (level: CompressionLevel) => void
   mp3Bitrate: Mp3Bitrate
   gifScale: GifScale
   gifFps: GifFps
@@ -38,6 +42,12 @@ const FORMAT_OPTIONS: Array<{ label: string; title: string; mode: ExportMode; mu
   { label: 'GIF', title: 'Looping animated GIF', mode: 'gif', mute: false }
 ]
 
+// How much smaller the exported file is made. Off keeps full quality.
+const COMPRESSION: Array<{ id: CompressionLevel; label: string; title: string }> = [
+  { id: 'none', label: 'Off', title: 'No compression: full quality' }, { id: '25', label: '25%', title: 'A quarter smaller' },
+  { id: '50', label: '50%', title: 'Half the size' }, { id: '75', label: '75%', title: 'A quarter of the size' }, { id: '90', label: '90%', title: 'A tenth of the size' }
+]
+
 const MP3_BITRATES: Mp3Bitrate[] = [128, 192, 320]
 const GIF_SCALES: GifScale[] = [320, 480, 640]
 const GIF_FPS_OPTIONS: GifFps[] = [8, 12, 15, 20]
@@ -57,7 +67,7 @@ function Segments<T extends string | number>({ items, value, label, onChange, fo
 
 // Output settings as a compact property list: format, its options, size, destination, then actions.
 export default function ExportPanel({
-  mode, soundOnly, muteAudio, mp3Bitrate, gifScale, gifFps,
+  mode, soundOnly, muteAudio, compression, compressionSizes, onCompressionChange, mp3Bitrate, gifScale, gifFps,
   estimatedSizeBytes, measured, measuring, onMeasure, onCancelMeasure,
   outputDir, onModeChange, onMuteAudioChange, onMp3BitrateChange, onGifScaleChange, onGifFpsChange, onOutputDirChange,
   onExport, onPreviewGif, onPreviewVideo, isGeneratingVideoPreview, isGeneratingGifPreview, exporting, disabled
@@ -67,7 +77,7 @@ export default function ExportPanel({
     if (dir) onOutputDirChange(dir)
   }
   const exportLabel = mode === 'audio' ? 'Export MP3' : mode === 'gif' ? 'Export GIF' : 'Export MP4'
-  const sizeText = estimatedSizeBytes === null ? 'Varies' : `${measured ? '' : '~'}${formatBytes(estimatedSizeBytes)}`
+  const sizeText = estimatedSizeBytes === null ? (mode === 'video' && compression === 'none' ? 'Full quality' : 'Varies') : `${measured ? '' : '~'}${formatBytes(estimatedSizeBytes)}`
 
   return (
     <div className="export-panel">
@@ -82,7 +92,15 @@ export default function ExportPanel({
           })}
         </div>
       </Row>
-      {soundOnly && <div className="surface-note export-note">Only sound on the timeline, so this exports as MP3.</div>}
+      {mode === 'video' && <Row label="Compress">
+        <div className="prop-segment" role="radiogroup" aria-label="Compression">
+          {COMPRESSION.map(item => {
+            const size = compressionSizes[item.id]
+            return <button key={item.id} role="radio" aria-checked={compression === item.id} className={compression === item.id ? 'is-on' : ''}
+              title={`${item.title}${size ? ` · about ${formatBytes(size)}` : ''}`} onClick={() => onCompressionChange(item.id)}>{item.label}</button>
+          })}
+        </div>
+      </Row>}
 
       {mode === 'audio' && <Row label="Bitrate"><Segments label="Audio bitrate" items={MP3_BITRATES} value={mp3Bitrate} onChange={onMp3BitrateChange} format={value => `${value}k`} /></Row>}
       {mode === 'gif' && <Row label="Width"><Segments label="GIF width" items={GIF_SCALES} value={gifScale} onChange={onGifScaleChange} format={value => `${value}px`} /></Row>}
@@ -91,7 +109,7 @@ export default function ExportPanel({
       <Row label="Size">
         <div className="prop-size export-metric-card">
           <b>{sizeText}</b>
-          <span>{measured ? 'Exact size' : estimatedSizeBytes === null ? 'depends on the video' : 'Estimate'}</span>
+          {measured ? <span>exact</span> : mode === 'video' && compression !== 'none' && compressionSizes.none ? <span>from {formatBytes(compressionSizes.none)}</span> : null}
         </div>
         {measuring
           ? <button className="prop-link" onClick={onCancelMeasure}>Cancel</button>
@@ -99,8 +117,8 @@ export default function ExportPanel({
       </Row>
 
       <Row label="Save to">
-        <button className="prop-path" onClick={handlePickFolder} title={outputDir ? `${outputDir} (click to change)` : 'Choose a folder'} aria-label="Choose folder">
-          <span>{outputDir || 'Choose a folder'}</span>
+        <button className="prop-path" onClick={handlePickFolder} title={outputDir || 'Choose a folder'} aria-label="Choose folder">
+          <span>{outputDir || 'Choose…'}</span>
           <Icon name="folder" size={13} />
         </button>
       </Row>
@@ -110,7 +128,7 @@ export default function ExportPanel({
           <button className="btn-ghost" onClick={onPreviewVideo} disabled={disabled || exporting || isGeneratingVideoPreview}
             title="Render 5 seconds from the playhead exactly as the export will look">
             <Icon name="play" size={13} />
-            <span>{isGeneratingVideoPreview ? 'Rendering…' : 'Preview 5s'}</span>
+            <span>{isGeneratingVideoPreview ? 'Rendering…' : 'Preview'}</span>
           </button>
         )}
         {mode === 'gif' && (

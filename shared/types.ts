@@ -75,8 +75,22 @@ export interface Clip {
   speed?: number
   // Video clips (videos, pictures, GIFs): degrees clockwise about the picture's centre. Missing means 0.
   rotation?: number
+  // Height drawn over the height the picture's own shape gives at this width: above 1 is taller,
+  // below 1 flatter. Missing means 1, the picture's own shape.
+  stretch?: number
+  // The part of the source picture this clip shows, as fractions of the source (0–1). Missing: all of it.
+  crop?: ClipCrop
+  // A zoom into a square (in picture fractions) of the shown picture, animated over the clip.
+  zoom?: ClipZoom
   text?: TextStyle
 }
+
+export interface ClipCrop { x: number; y: number; width: number; height: number }
+
+// x, y: the zoom box's top-left corner and size: its width and height, all as fractions of the picture
+// (so the box has the picture's own shape). punch: zoom in at the start, hold, zoom back out at the end;
+// in: push in slowly over the whole clip; out: start zoomed and pull back over the whole clip.
+export interface ClipZoom { x: number; y: number; size: number; style: 'punch' | 'in' | 'out' }
 
 export interface Project {
   width: number

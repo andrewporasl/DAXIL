@@ -1,7 +1,6 @@
-import { ipcMain, dialog, shell, app } from 'electron'
+import { ipcMain, dialog, shell, app, net } from 'electron'
 import * as path from 'path'
 import * as fs from 'fs'
-import * as os from 'os'
 import type { WebContents } from 'electron'
 import { readMetadata } from './ffprobe'
 import { runFFmpeg, cancelFFmpeg, generateThumbnails, gifPreview } from './ffmpeg'
@@ -11,7 +10,9 @@ import { convertDirFor } from '../shared/convertDir'
 import { cancelDownload, downloadLink, managedPath, updateYtDlp } from './downloader'
 import { makePreviewProxy } from './previewProxy'
 import { savePastedImage } from './pasted'
-import { DOWNLOADS_ROOT, discardDownloads, downloadDirFor, downloadsUsage, trackDownload } from './tempDownloads'
+import { keepDroppedFiles, saveDroppedPicture } from './dropped'
+import { discardDownloads, downloadDirFor, trackDownload } from './tempDownloads'
+import { RUN_DIR, folderUsage, tempDir } from './sessionTemp'
 import type { ExportOptions, AppSettings, FFmpegEvent, DownloadProgress, StorageLocation } from '../shared/types'
 import Store = require('electron-store')
 
@@ -51,7 +52,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle('ffmpeg:measure', async (_, options: ExportOptions) => {
     if (encoding) throw new Error('An export is already running.')
     encoding = true
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'daxil-measure-'))
+    const directory = fs.mkdtempSync(path.join(tempDir('scratch'), 'measure-'))
     try {
       const s = getStore()
       const ffmpeg = resolveBinaryPath('ffmpeg', s.get('ffmpegPath'))
@@ -73,7 +74,7 @@ export function registerIpcHandlers(): void {
     if (encoding) throw new Error('An export is already running.')
     encoding = true
     if (lastPreviewDir) fs.rmSync(lastPreviewDir, { recursive: true, force: true })
-    const directory = lastPreviewDir = fs.mkdtempSync(path.join(os.tmpdir(), 'daxil-preview-'))
+    const directory = lastPreviewDir = fs.mkdtempSync(path.join(tempDir('scratch'), 'preview-'))
     try {
       const s = getStore()
       const ffmpeg = resolveBinaryPath('ffmpeg', s.get('ffmpegPath'))
@@ -175,9 +176,10 @@ export function registerIpcHandlers(): void {
     try { return await gifPreview(options, meta.durationSeconds, meta.width, meta.height, ffmpegPath) } finally { encoding = false }
   })
 
+  // A folder opens; a file is shown selected in its folder (Finder, Explorer or the file manager).
   ipcMain.handle('shell:open-folder', (_, folderPath: string) => {
-    const dir = fs.statSync(folderPath).isDirectory() ? folderPath : path.dirname(folderPath)
-    shell.openPath(dir)
+    if (fs.statSync(folderPath).isDirectory()) void shell.openPath(folderPath)
+    else shell.showItemInFolder(folderPath)
   })
 
   ipcMain.handle('settings:get', async () => {
@@ -217,9 +219,13 @@ export function registerIpcHandlers(): void {
   // Only files this window downloaded can be deleted this way.
   ipcMain.handle('download:discard', (event, filePaths: string[]) => discardDownloads(event.sender.id, Array.isArray(filePaths) ? filePaths : []))
   ipcMain.handle('download:cancel', () => cancelDownload())
-  // Screenshots and pictures copied from a browser arrive as bytes; they become files the project can use.
-  const pastedDir = () => path.join(app.getPath('userData'), 'Pasted images')
+  // Screenshots and pictures copied from a browser arrive as bytes; they become files the project can
+  // use, in this run's temp folder, deleted when DAXIL closes.
+  const pastedDir = () => tempDir('pictures')
   ipcMain.handle('media:save-pasted', (_, bytes: Uint8Array, type: string) => savePastedImage(pastedDir(), bytes instanceof Uint8Array ? bytes : new Uint8Array(), String(type)))
+  // Pictures dragged in from a browser: an address to download, or the browser's temporary copy.
+  ipcMain.handle('media:fetch-dropped', (_, url: string, referrer?: string) => saveDroppedPicture(pastedDir(), String(url ?? ''), (input, init) => net.fetch(input, init), typeof referrer === 'string' ? referrer : undefined))
+  ipcMain.handle('media:keep-dropped', (_, files: string[]) => keepDroppedFiles(pastedDir(), Array.isArray(files) ? files.filter(file => typeof file === 'string' && file) : [], app.getPath('temp')))
   ipcMain.handle('media:preview-proxy', (_, filePath: string) => {
     const s = getStore()
     return makePreviewProxy(filePath, resolveBinaryPath('ffmpeg', s.get('ffmpegPath', getDefaultBinarySetting()) as string))
@@ -233,7 +239,7 @@ export function registerIpcHandlers(): void {
     const ytDlp = ytSetting && ytSetting !== getDefaultBinarySetting() ? ytSetting : managedPath()
     const ffmpeg = resolveBinaryPath('ffmpeg', s.get('ffmpegPath', getDefaultBinarySetting()) as string)
     const ffprobe = resolveBinaryPath('ffprobe', s.get('ffprobePath', getDefaultBinarySetting()) as string)
-    const usage = downloadsUsage()
+    const usage = folderUsage(RUN_DIR)
     const exportsDir = s.get('defaultOutputDir', app.getPath('videos'))
     const convertDir = convertDirFor('video', convertDirs(), app.getPath('downloads'))
     const mp3Dir = convertDirFor('audio', convertDirs(), app.getPath('downloads'))
@@ -242,9 +248,7 @@ export function registerIpcHandlers(): void {
       { key: 'exports', label: 'Your exports', path: exportsDir, note: 'Your videos. Never deleted by DAXIL.', reveal: exportsDir, isFile: false, exists: exists(exportsDir) },
       { key: 'conversions', label: 'Converted links', path: convertDir, note: 'Files from "Convert and save". Never deleted by DAXIL.', reveal: convertDir, isFile: false, exists: exists(convertDir) },
       { key: 'mp3', label: 'MP3 saves', path: mp3Dir, note: 'MP3s from "Convert and save". Never deleted by DAXIL.', reveal: mp3Dir, isFile: false, exists: exists(mp3Dir) },
-      { key: 'pasted', label: 'Pasted pictures', path: pastedDir(), note: 'Screenshots and copied pictures you pasted in. Never deleted by DAXIL.', reveal: pastedDir(), isFile: false, exists: exists(pastedDir()) },
-      { key: 'downloads', label: 'Link downloads', path: DOWNLOADS_ROOT, note: usage.files ? `Temporary · ${usage.files} file${usage.files === 1 ? '' : 's'}, ${(usage.bytes / 1048576).toFixed(1)} MB right now` : 'Temporary · empty right now', reveal: DOWNLOADS_ROOT, isFile: false, exists: exists(DOWNLOADS_ROOT) },
-      { key: 'scratch', label: 'Previews and size checks', path: os.tmpdir(), note: 'Temporary · daxil-preview-*, daxil-measure-* and daxil-proxies folders', reveal: os.tmpdir(), isFile: false, exists: true },
+      { key: 'temp', label: 'Temporary files', path: RUN_DIR, note: `Pasted and dropped pictures, link downloads, previews and size checks. Deleted when DAXIL closes · ${usage.files ? `${usage.files} file${usage.files === 1 ? '' : 's'}, ${(usage.bytes / 1048576).toFixed(1)} MB right now` : 'empty right now'}`, reveal: RUN_DIR, isFile: false, exists: exists(RUN_DIR) },
       { key: 'settings', label: 'Settings file', path: s.path, note: 'Your preferences', reveal: s.path, isFile: true, exists: exists(s.path) },
       { key: 'ytdlp', label: 'yt-dlp', path: ytDlp, note: exists(ytDlp) ? 'Link downloader' : 'Not downloaded yet · fetched on first link', reveal: ytDlp, isFile: true, exists: exists(ytDlp) },
       { key: 'ffmpeg', label: 'FFmpeg', path: ffmpeg, note: exists(ffmpeg) ? 'Video encoder' : 'Using the one on your PATH', reveal: ffmpeg, isFile: true, exists: exists(ffmpeg) },

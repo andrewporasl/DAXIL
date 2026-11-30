@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { ExportOptions, FFmpegEvent, AppSettings, DownloadProgress, DownloadResult, StorageLocation, UpdateStatus } from '../shared/types'
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  platform: process.platform,
   openMedia: (): Promise<string[]> => ipcRenderer.invoke('dialog:open-media'),
   measureExport: (options: ExportOptions): Promise<number> => ipcRenderer.invoke('ffmpeg:measure', options),
   openFile: (): Promise<string | null> =>
@@ -65,6 +66,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   savePastedImage: (bytes: Uint8Array, type: string): Promise<string> =>
     ipcRenderer.invoke('media:save-pasted', bytes, type),
+  fetchDroppedPicture: (url: string, referrer?: string): Promise<string> =>
+    ipcRenderer.invoke('media:fetch-dropped', url, referrer),
+  keepDroppedFiles: (filePaths: string[]): Promise<string[]> =>
+    ipcRenderer.invoke('media:keep-dropped', filePaths),
   makePreviewProxy: (filePath: string): Promise<string> =>
     ipcRenderer.invoke('media:preview-proxy', filePath),
 

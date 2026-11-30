@@ -2,17 +2,18 @@ import React, { useRef, useState, useEffect, useLayoutEffect, useCallback } from
 import type { Clip, CropSelection, MediaAsset, Project } from '@shared/types'
 import { formatDuration } from '../lib/sizeEstimator'
 import Icon from './Icon'
-import { CropStrip, TextStrip, TransformStrip } from './ToolStrip'
+import { CropStrip, TextStrip, ZoomStrip } from './ToolStrip'
+import ZoomOverlay from './ZoomOverlay'
 import CanvasMenu from './CanvasMenu'
-import { LINK_SITE_GROUPS } from '../lib/linkSites'
 import Tracks, { rowHeight, ROW_GAP } from './Tracks'
-import { clipEnd, clipLength, clipsAt, FULL_FRAME, maxTrackShift, PIP_FRAME, primaryClipAt, snapRotation, snapTargets, snapTime, snapToCanvas, playbackTime, sourceDuration, sourceTimeAt, timelineEnd, trackCount, trimEdge, turnClip, type Placement } from '../lib/edit'
-import { clipRotation, isFullFrame, pictureBox, rotatedSize } from '@shared/transform'
+import { clipEnd, clipLength, clipsAt, FILL_FRAME, handleCursor, maxTrackShift, PIP_FRAME, primaryClipAt, RESIZE_HANDLES, resizeBox, snapRotation, snapTargets, snapTime, snapToCanvas, playbackTime, sourceDuration, sourceTimeAt, timelineEnd, trackCount, trimEdge, turnClip, type Placement, type ResizeHandle, type Restack } from '../lib/edit'
+import { clipCrop, clipRotation, clipStretch, clipZoom, croppedAspect, isFullFrame, pictureBox, rotatedSize, zoomView } from '@shared/transform'
 import { drawText, layoutText } from '../lib/text'
 import { resumePreviewAudio, setPreviewGain } from '../lib/audioGain'
 import { clipSpeed } from '@shared/exportPlan'
 import { assetName } from '../lib/media'
 import { anchoredScrollLeft, clampZoom, formatRulerTime, maxZoom, MEDIA_MIME, MIN_ZOOM, parseMediaIds, rectsIntersect, rulerStep, timelineHeadroom, visibleSpan, wheelZoomFactor } from '../lib/timeline'
+import { isOutsideDrag, readDrop, type DropData } from '../lib/drop'
 
 export type SelectMode = 'replace' | 'toggle' | 'range' | 'preserve' | 'add'
 
@@ -38,10 +39,13 @@ interface Props {
   onRemoveSelected: () => void
   onDuplicate: () => void
   onAddText: () => void
+  onRestack: (move: Restack) => void
+  /** Makes the frame crop the clip's own crop; false when it couldn't. */
+  onCropClip: (id: string) => boolean
   onUndo: () => void
   onRedo: () => void
   onInsertMedia: (ids: string[], placement: Placement) => void
-  onDropFiles: (paths: string[], placement: Placement) => void
+  onDropData: (drop: { files: File[]; data: DropData }, placement: Placement) => void
   onToggleVideoTrack: (track: number) => void
   onToggleAudioTrack: (track: number) => void
   onCropChange: (crop: CropSelection) => void
@@ -86,16 +90,21 @@ const SPEED_OPTIONS = [0.25, 0.5, 1, 1.5, 2]
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value))
 
 // A video clip's picture height over its width; the frame's own when the source size is unknown.
-const pictureAspect = (asset: MediaAsset | undefined, frameAspect: number) => asset && asset.metadata.width > 0 && asset.metadata.height > 0 ? asset.metadata.height / asset.metadata.width : frameAspect
+const sourceAspect = (asset: MediaAsset | undefined, frameAspect: number) => asset && asset.metadata.width > 0 && asset.metadata.height > 0 ? asset.metadata.height / asset.metadata.width : frameAspect
+// The shape the clip is drawn in: its source's, or its crop's.
+const pictureAspect = (clip: Clip, asset: MediaAsset | undefined, frameAspect: number) => croppedAspect(clip, sourceAspect(asset, frameAspect))
+const FRAME_MARGIN = 8
 const isActive = (clip: Clip, time: number) => time >= clip.timelineStart - 1e-6 && time < clipEnd(clip) - 1e-6
 
 // One video clip in the preview, kept in step with the timeline clock. Video clips carry
 // their own sound unless muted. Elements mount a second early so the next cut has buffered.
 // Layers stack in track order whatever is selected, like the export, and sit inside the frame
 // box, which crops them as the export does. Their borders and handles are drawn by LayerFrames.
-function VideoLayer({ clip, asset, previewPath, bounds, frameAspect, time, playing, rate, muted, onPointerDown }: {
+function VideoLayer({ clip, asset, previewPath, bounds, frameAspect, time, playing, rate, muted, unzoomed, onPointerDown, onContextMenu }: {
   clip: Clip; asset?: MediaAsset; previewPath?: string; bounds: DisplayBounds; frameAspect: number; time: number; playing: boolean; rate: number; muted: boolean
-  onPointerDown: (event: React.PointerEvent<HTMLElement>) => void
+  /** Show the whole picture, ignoring its zoom, while the zoom box is being edited. */
+  unzoomed?: boolean
+  onPointerDown: (event: React.PointerEvent<HTMLElement>) => void; onContextMenu: (event: React.MouseEvent<HTMLElement>) => void
 }) {
   const ref = useRef<HTMLVideoElement>(null)
   const active = isActive(clip, time)
@@ -116,37 +125,50 @@ function VideoLayer({ clip, asset, previewPath, bounds, frameAspect, time, playi
     if (drift > 0.2) video.currentTime = target
     if (video.paused) void video.play().catch(() => {})
   }, [clip, asset, time, playing, rate, muted, active])
-  const aspect = pictureAspect(asset, frameAspect)
+  const aspect = pictureAspect(clip, asset, frameAspect)
   const full = isFullFrame(clip)
   const degrees = clipRotation(clip)
   // Full-frame clips letterbox inside the project frame like the export does. Turning is about the
   // box's centre, which for a full-frame clip is the frame's centre and so the picture's too.
   const style: React.CSSProperties = {
-    ...(full ? { left: 0, top: 0, width: bounds.width, height: bounds.height } : { left: clip.x * bounds.width, top: clip.y * bounds.height, width: clip.scale * bounds.width, height: clip.scale * bounds.width * aspect }),
+    ...(full ? { left: 0, top: 0, width: bounds.width, height: bounds.height } : { left: clip.x * bounds.width, top: clip.y * bounds.height, width: clip.scale * bounds.width, height: clip.scale * bounds.width * aspect * clipStretch(clip) }),
     opacity: clip.opacity, visibility: active ? 'visible' : 'hidden', transform: degrees ? `rotate(${degrees}deg)` : undefined
   }
-  return <div className={`layer${full ? ' is-full' : ''}`} data-id={clip.id} style={style} onPointerDown={onPointerDown}
-    title={`${assetName(asset, 'Video')} · V${clip.track + 1} · drag to move, corner to resize, top handle to rotate`}>
-    {asset?.metadata.still
-      ? <img className={full ? 'layer-video is-contain' : 'layer-video'} src={`safe-file://video?path=${encodeURIComponent(asset.metadata.filePath)}`} alt="" draggable={false} />
-      : <video ref={ref} playsInline preload="auto" crossOrigin="anonymous" className={full ? 'layer-video is-contain' : 'layer-video'} src={asset ? `safe-file://video?path=${encodeURIComponent(previewPath ?? asset.metadata.filePath)}` : undefined} />}
+  const fitted = full ? pictureBox(clip, aspect, frameAspect) : null
+  const picture: React.CSSProperties = fitted ? { left: `${fitted.x * 100}%`, top: `${fitted.y * 100}%`, width: `${fitted.width * 100}%`, height: `${fitted.height * 100}%` } : { inset: 0 }
+  const crop = clipCrop(clip)
+  // The zoom scales the picture up about its top-left corner and slides the box into view.
+  const zoom = unzoomed ? null : clipZoom(clip)
+  const view = zoom ? zoomView(zoom, time - clip.timelineStart, clipLength(clip)) : null
+  const zoomStyle: React.CSSProperties | undefined = view && view.size < 0.9999 ? { transform: `scale(${1 / view.size}) translate(${-view.x * 100}%, ${-view.y * 100}%)` } : undefined
+  const media: React.CSSProperties | undefined = crop ? { position: 'absolute', width: `${100 / crop.width}%`, height: `${100 / crop.height}%`, left: `${-crop.x / crop.width * 100}%`, top: `${-crop.y / crop.height * 100}%` } : undefined
+  return <div className={`layer${full ? ' is-full' : ''}`} data-id={clip.id} style={style} onPointerDown={onPointerDown} onContextMenu={onContextMenu}>
+    {/* The picture's own rectangle (fitted inside a full-frame clip), showing just the cropped part of the source. */}
+    <div className="layer-picture" style={picture}><div className="layer-zoom" style={zoomStyle}>
+      {asset?.metadata.still
+        ? <img className="layer-video" style={media} src={`safe-file://video?path=${encodeURIComponent(asset.metadata.filePath)}`} alt="" draggable={false} />
+        : <video ref={ref} playsInline preload="auto" crossOrigin="anonymous" className="layer-video" style={media} src={asset ? `safe-file://video?path=${encodeURIComponent(previewPath ?? asset.metadata.filePath)}` : undefined} />}
+    </div></div>
   </div>
 }
 
 // The outline of every picture on screen, drawn above all of them so a covered one still shows
 // where it is. They let clicks through to the pictures; only the selected one's handles take them.
+// Corners keep the picture's shape and edges stretch one side, as in Photoshop; Shift swaps that.
 function LayerFrames({ clips, media, bounds, frameAspect, selectedIds, onResizeDown, onRotateDown }: {
   clips: Clip[]; media: MediaAsset[]; bounds: DisplayBounds; frameAspect: number; selectedIds: string[]
-  onResizeDown: (event: React.PointerEvent<HTMLElement>, clip: Clip) => void; onRotateDown: (event: React.PointerEvent<HTMLElement>, clip: Clip) => void
+  onResizeDown: (event: React.PointerEvent<HTMLElement>, clip: Clip, handle: ResizeHandle) => void; onRotateDown: (event: React.PointerEvent<HTMLElement>, clip: Clip) => void
 }) {
   return <>{clips.map(clip => {
-    const box = pictureBox(clip, pictureAspect(media.find(asset => asset.id === clip.mediaId), frameAspect), frameAspect)
+    const box = pictureBox(clip, pictureAspect(clip, media.find(asset => asset.id === clip.mediaId), frameAspect), frameAspect)
     const selected = selectedIds.includes(clip.id)
     const degrees = clipRotation(clip)
     return <div key={clip.id} className={`layer-frame${selected ? ' is-selected' : ''}${isFullFrame(clip) ? ' is-full' : ''}`} data-id={clip.id}
       style={{ left: bounds.left + box.x * bounds.width, top: bounds.top + box.y * bounds.height, width: box.width * bounds.width, height: box.height * bounds.height, transform: degrees ? `rotate(${degrees}deg)` : undefined }}>
       {selected && <>
-        <div className="layer-resize-handle" onPointerDown={event => onResizeDown(event, clip)} title="Drag to resize" />
+        {RESIZE_HANDLES.map(handle => <div key={handle.name} className={`layer-resize-handle is-${handle.name}`} data-handle={handle.name}
+          style={{ cursor: handleCursor(handle, degrees) }} onPointerDown={event => onResizeDown(event, clip, { x: handle.x, y: handle.y })}
+          title={handle.x && handle.y ? 'Drag to resize · Shift: change width and height separately · Alt: no snapping' : `Drag to stretch the ${handle.x ? 'width' : 'height'} · Shift: keep the shape · Alt: no snapping`} />)}
         <div className="layer-rotate-handle" onPointerDown={event => onRotateDown(event, clip)} title={`Drag to rotate (${Math.round(degrees * 10) / 10}°) · Shift: 15° steps · Alt: no snapping`} />
       </>}
     </div>
@@ -159,9 +181,9 @@ const measurer = () => measureContext ??= document.createElement('canvas').getCo
 
 // Text clips under the playhead, drawn with the same code that renders them for export,
 // plus an invisible box over each one to grab it.
-function TextOverlay({ clips, bounds, selectedIds, onPointerDown, onDoubleClick }: {
+function TextOverlay({ clips, bounds, selectedIds, onPointerDown, onDoubleClick, onContextMenu }: {
   clips: Clip[]; bounds: DisplayBounds; selectedIds: string[]
-  onPointerDown: (event: React.PointerEvent<HTMLElement>, clip: Clip) => void; onDoubleClick: (clip: Clip) => void
+  onPointerDown: (event: React.PointerEvent<HTMLElement>, clip: Clip) => void; onDoubleClick: (clip: Clip) => void; onContextMenu: (event: React.MouseEvent<HTMLElement>, clip: Clip) => void
 }) {
   const ref = useRef<HTMLCanvasElement>(null)
   useLayoutEffect(() => {
@@ -186,15 +208,15 @@ function TextOverlay({ clips, bounds, selectedIds, onPointerDown, onDoubleClick 
       return <div key={clip.id} className={`layer-text${selectedIds.includes(clip.id) ? ' is-selected' : ''}`} data-id={clip.id}
         style={{ left: bounds.left + box.left, top: bounds.top + box.top, width: box.width, height: box.height }}
         onPointerDown={event => onPointerDown(event, clip)} onClick={event => event.stopPropagation()} onDoubleClick={event => { event.stopPropagation(); onDoubleClick(clip) }}
-        title={`${clip.text?.content ?? 'Text'} · T${clip.track + 1} · drag to move, double-click to edit`} />
+        onContextMenu={event => onContextMenu(event, clip)} />
     })}
   </>
 }
 
 export default function Editor({
   project, media, clips, selectedIds, hiddenVideoTracks, mutedAudioTracks, muteAudio, crop, currentTime, playbackRate, canUndo, canRedo,
-  onClipsChange, onSelect, onMarqueeSelect, onClearSelection, onTimeUpdate, onSplit, onRemoveSelected, onDuplicate, onAddText, onUndo, onRedo,
-  onInsertMedia, onDropFiles, onToggleVideoTrack, onToggleAudioTrack, onCropChange, onProjectChange, onPlaybackRateChange, onImport,
+  onClipsChange, onSelect, onMarqueeSelect, onClearSelection, onTimeUpdate, onSplit, onRemoveSelected, onDuplicate, onAddText, onRestack, onCropClip, onUndo, onRedo,
+  onInsertMedia, onDropData, onToggleVideoTrack, onToggleAudioTrack, onCropChange, onProjectChange, onPlaybackRateChange, onImport,
   mediaPanel, inspector, timelineHeight, onTimelineHeightChange, previewPaths = {}
 }: Props) {
   const previewRef = useRef<HTMLDivElement>(null)
@@ -217,13 +239,13 @@ export default function Editor({
   const displayBoundsRef = useRef<DisplayBounds | null>(null)
   const cropDragRef = useRef<CropDragState | null>(null)
   const [cropDragging, setCropDragging] = useState<CropDragTarget | null>(null)
-  const [tool, setTool] = useState<'transform' | 'crop' | null>(null)
+  const [tool, setTool] = useState<'crop' | 'zoom' | null>(null)
   const [layerDraft, setLayerDraft] = useState<Clip | null>(null)
   // A drag in the preview ends with a click on the frame; that click must not toggle playback.
   const draggedLayer = useRef(false)
   const [canvasGuides, setCanvasGuides] = useState<{ x: number | null; y: number | null }>({ x: null, y: null })
   // centre: the picture's centre on screen, which turning and centred resizing pivot around.
-  const layerDragRef = useRef<{ clip: Clip; mode: 'move' | 'resize' | 'rotate'; startX: number; startY: number; centre: { x: number; y: number }; next: Clip } | null>(null)
+  const layerDragRef = useRef<{ clip: Clip; mode: 'move' | 'resize' | 'rotate'; handle?: ResizeHandle; startX: number; startY: number; centre: { x: number; y: number }; next: Clip } | null>(null)
   const gestureRef = useRef<ClipGesture | null>(null)
   const [gestureDraft, setGestureDraft] = useState<{ clips: Record<string, Clip>; snapped: number | null; trimming: Clip | null } | null>(null)
   const [dropHint, setDropHint] = useState<{ kind: Clip['kind']; track: number; time: number; length: number } | null>(null)
@@ -248,16 +270,16 @@ export default function Editor({
   const audioTracks = Array.from({ length: trackCount(clips, 'audio') }, (_, i) => i)
   const selectedClips = clips.filter(clip => selectedIds.includes(clip.id))
   const hasProject = Boolean(project)
-  const selectedVideo = selectedClips.length === 1 && selectedClips[0].kind === 'video' ? selectedClips[0] : null
   const selectedText = selectedClips.length === 1 && selectedClips[0].kind === 'text' ? selectedClips[0] : null
   const focusText = () => setTimeout(() => { const box = document.querySelector<HTMLTextAreaElement>('.text-strip-content'); box?.focus(); box?.select() }, 0)
-  const toggleTool = (next: 'transform' | 'crop') => {
-    if (next === 'crop' && tool !== 'crop' && !crop.enabled) {
-      // Start a little inside the frame so the corners are easy to grab.
-      const width = Math.round(frameWidth * 0.8 / 2) * 2, height = Math.round(frameHeight * 0.8 / 2) * 2
-      onCropChange({ enabled: true, width, height, x: Math.round((frameWidth - width) / 2), y: Math.round((frameHeight - height) / 2) })
-    }
+  const toggleTool = (next: 'crop' | 'zoom') => {
+    if (next === 'crop' && tool !== 'crop' && !crop.enabled) startCrop()
     setTool(tool === next ? null : next)
+  }
+  // A fresh crop box starts a little inside the frame so the corners are easy to grab.
+  const startCrop = () => {
+    const width = Math.round(frameWidth * 0.8 / 2) * 2, height = Math.round(frameHeight * 0.8 / 2) * 2
+    onCropChange({ enabled: true, width, height, x: Math.round((frameWidth - width) / 2), y: Math.round((frameHeight - height) / 2) })
   }
   const assetFor = (clip: Clip) => media.find(asset => asset.id === clip.mediaId)
   const sourceLength = (clip: Clip) => sourceDuration(clip, media)
@@ -380,10 +402,12 @@ export default function Editor({
     if (!preview || !project) { displayBoundsRef.current = null; setDisplayBounds(null); return }
     const update = () => {
       const rect = preview.getBoundingClientRect()
-      if (rect.width <= 0 || rect.height <= 0) return
-      let width = rect.width, height = rect.height, left = 0, top = 0
-      if (rect.width / rect.height > frameWidth / frameHeight) { width = height * frameWidth / frameHeight; left = (rect.width - width) / 2 }
-      else { height = width * frameHeight / frameWidth; top = (rect.height - height) / 2 }
+      // A margin round the frame, so the resize handles on a picture at its edge aren't cut off.
+      const room = { width: rect.width - FRAME_MARGIN * 2, height: rect.height - FRAME_MARGIN * 2 }
+      if (room.width <= 0 || room.height <= 0) return
+      let width = room.width, height = room.height, left = FRAME_MARGIN, top = FRAME_MARGIN
+      if (room.width / room.height > frameWidth / frameHeight) { width = height * frameWidth / frameHeight; left += (room.width - width) / 2 }
+      else { height = width * frameHeight / frameWidth; top += (room.height - height) / 2 }
       const next = { left, top, width, height }
       displayBoundsRef.current = next
       setDisplayBounds(next)
@@ -428,14 +452,14 @@ export default function Editor({
   }, [cropDragging, frameWidth, frameHeight, onCropChange])
 
   // ---------- video layer drag/resize in the preview ----------
-  const startLayerDrag = (event: React.PointerEvent<HTMLElement>, clip: Clip, mode: 'move' | 'resize' | 'rotate') => {
+  const startLayerDrag = (event: React.PointerEvent<HTMLElement>, clip: Clip, mode: 'move' | 'resize' | 'rotate', handle?: ResizeHandle) => {
     if (event.button !== 0) return
     event.preventDefault(); event.stopPropagation()
     if (!selectedIds.includes(clip.id)) onSelect(clip.id, 'replace')
     // A turned box keeps its centre, so the centre of its on-screen bounds is the picture's centre.
     const frame = event.currentTarget.closest('.layer-frame') ?? event.currentTarget
     const r = frame.getBoundingClientRect()
-    layerDragRef.current = { clip, mode, startX: event.clientX, startY: event.clientY, centre: { x: r.left + r.width / 2, y: r.top + r.height / 2 }, next: clip }
+    layerDragRef.current = { clip, mode, handle, startX: event.clientX, startY: event.clientY, centre: { x: r.left + r.width / 2, y: r.top + r.height / 2 }, next: clip }
     setLayerDraft(clip)
   }
   useEffect(() => {
@@ -447,7 +471,7 @@ export default function Editor({
       const dx = (event.clientX - drag.startX) / bounds.width
       const dy = (event.clientY - drag.startY) / bounds.height
       const asset = assetFor(drag.clip)?.metadata
-      const aspect = asset && asset.width > 0 ? asset.height / asset.width : frameAspect
+      const aspect = croppedAspect(drag.clip, asset && asset.width > 0 ? asset.height / asset.width : frameAspect)
       // Edges and centres snap to the canvas edges and centre lines; hold Alt to place freely.
       const tolX = event.altKey ? 0 : SNAP_PIXELS / bounds.width, tolY = event.altKey ? 0 : SNAP_PIXELS / bounds.height
       let guides: { x: number | null; y: number | null } = { x: null, y: null }
@@ -466,30 +490,30 @@ export default function Editor({
         const turned = clipRotation(drag.clip) + angle(event.clientX, event.clientY) - angle(drag.startX, drag.startY)
         next = { ...drag.clip, rotation: snapRotation(turned, { free: event.altKey, steps: event.shiftKey }) }
       } else if (drag.mode === 'move') {
-        const h = drag.clip.scale * aspect / frameAspect
+        const h = drag.clip.scale * aspect * clipStretch(drag.clip) / frameAspect
         // Snapping uses the space the picture covers, which for a turned one is wider than its box.
         const covers = rotatedSize(drag.clip.scale * bounds.width, h * bounds.height, clipRotation(drag.clip))
         const w = covers.width / bounds.width, hh = covers.height / bounds.height
         const sx = snapToCanvas(drag.clip.x + dx + (drag.clip.scale - w) / 2, w, tolX), sy = snapToCanvas(drag.clip.y + dy + (h - hh) / 2, hh, tolY)
         guides = { x: sx.guide, y: sy.guide }
         next = { ...drag.clip, x: clamp(drag.clip.x + dx + sx.offset, -drag.clip.scale * 0.9, 1 - drag.clip.scale * 0.1), y: clamp(drag.clip.y + dy + sy.offset, -h * 0.9, 1 - h * 0.1) }
-      } else if (clipRotation(drag.clip)) {
-        // A turned picture resizes about its centre, by how far the pointer is from it.
-        const box = pictureBox(drag.clip, aspect, frameAspect)
-        const reach = (x: number, y: number) => Math.hypot(x - drag.centre.x, y - drag.centre.y)
-        const width = clamp(box.width * reach(event.clientX, event.clientY) / Math.max(1, reach(drag.startX, drag.startY)), 0.05, 1)
-        const height = width * aspect / frameAspect
-        next = { ...drag.clip, scale: width, x: box.x + box.width / 2 - width / 2, y: box.y + box.height / 2 - height / 2 }
       } else {
-        // Resizing grows from the top-left corner: snap the right or bottom edge, whichever is closer.
-        const ratio = aspect / frameAspect
-        let scale = clamp(drag.clip.scale + dx, 0.05, 1)
-        const right = snapTime(drag.clip.x + scale, [0.5, 1], tolX), bottom = snapTime(drag.clip.y + scale * ratio, [0.5, 1], tolY)
-        const rightGap = right.snapped === null ? Infinity : Math.abs(right.time - drag.clip.x - scale) * bounds.width
-        const bottomGap = bottom.snapped === null ? Infinity : Math.abs(bottom.time - drag.clip.y - scale * ratio) * bounds.height
-        if (rightGap <= bottomGap && right.snapped !== null) { scale = right.time - drag.clip.x; guides = { x: right.snapped, y: null } }
-        else if (bottom.snapped !== null) { scale = (bottom.time - drag.clip.y) / ratio; guides = { x: null, y: bottom.snapped } }
-        next = { ...drag.clip, scale: clamp(scale, 0.05, 1) }
+        // A handle: the opposite corner or edge stays put, also on a turned picture (see resizeBox).
+        // The box is worked in frame pixels; the pointer moves the handle from where it was grabbed.
+        const start = pictureBox(drag.clip, aspect, frameAspect)
+        const W = bounds.width, H = bounds.height
+        const box = { cx: (start.x + start.width / 2) * W, cy: (start.y + start.height / 2) * H, width: start.width * W, height: start.height * H }
+        const handle = drag.handle ?? { x: 1, y: 1 }
+        const degrees = clipRotation(drag.clip), radians = degrees * Math.PI / 180
+        const hx = handle.x * box.width / 2, hy = handle.y * box.height / 2
+        const grabbed = { x: box.cx + hx * Math.cos(radians) - hy * Math.sin(radians), y: box.cy + hx * Math.sin(radians) + hy * Math.cos(radians) }
+        const corner = handle.x !== 0 && handle.y !== 0
+        const result = resizeBox(box, degrees, handle, { x: grabbed.x + event.clientX - drag.startX, y: grabbed.y + event.clientY - drag.startY },
+          { proportional: corner !== event.shiftKey, frame: { width: W, height: H }, snap: event.altKey ? 0 : SNAP_PIXELS, min: 0.05 * W, maxWidth: W, maxHeight: 10 * H })
+        guides = result.guides
+        const { cx, cy, width, height } = result.box
+        const stretch = Math.round(height / (width * aspect) * 1e4) / 1e4
+        next = { ...drag.clip, scale: clamp(width / W, 0.05, 1), x: (cx - width / 2) / W, y: (cy - height / 2) / H, ...(stretch === 1 && drag.clip.stretch === undefined ? {} : { stretch }) }
       }
       setCanvasGuides(current => current.x === guides.x && current.y === guides.y ? current : guides)
       drag.next = next
@@ -502,7 +526,7 @@ export default function Editor({
       setCanvasGuides({ x: null, y: null })
       if (!drag) return
       const { next, clip } = drag
-      const changed = next.x !== clip.x || next.y !== clip.y || next.scale !== clip.scale || clipRotation(next) !== clipRotation(clip)
+      const changed = next.x !== clip.x || next.y !== clip.y || next.scale !== clip.scale || clipStretch(next) !== clipStretch(clip) || clipRotation(next) !== clipRotation(clip)
       draggedLayer.current = changed
       if (changed) onClipsChange(clips.map(item => item.id === clip.id ? next : item))
     }
@@ -691,6 +715,12 @@ export default function Editor({
 
   // ---------- edits ----------
   const replaceClip = (next: Clip) => onClipsChange(clips.map(clip => clip.id === next.id ? next : clip))
+  // Right-click a picture or text in the preview for the same menu as on the timeline.
+  const openClipMenu = (event: React.MouseEvent<HTMLElement>, clip: Clip) => {
+    event.preventDefault(); event.stopPropagation()
+    if (!selectedIds.includes(clip.id)) onSelect(clip.id, 'replace')
+    setOpenMenu({ x: event.clientX, y: event.clientY, up: false, clip })
+  }
   const editSelected = (patch: (clip: Clip) => Clip) => onClipsChange(clips.map(clip => selectedIds.includes(clip.id) ? patch(clip) : clip))
   const markTrim = useCallback((edge: 'start' | 'end') => {
     const target = selectedClips.length === 1 ? selectedClips[0] : primaryClipAt(clips, currentTime)
@@ -714,6 +744,31 @@ export default function Editor({
       return { ...clip, timelineStart: Math.max(0, clip.timelineStart + shift), track: Math.max(0, clip.track + up) }
     }))
   }
+  // The clip C crops: the selected video clip, else the top picture under the playhead.
+  const cropTarget = selectedClips.length === 1 ? (selectedClips[0].kind === 'video' ? selectedClips[0] : null)
+    : clipsAt(clips, currentTime, 'video').filter(clip => !hiddenVideoTracks.includes(clip.track)).sort((a, b) => b.track - a.track)[0] ?? null
+  // C: with no crop box yet, opens the crop tool; with one, crops just that clip to it.
+  const cropClip = () => {
+    if (!hasProject || !cropTarget) return
+    if (!crop.enabled) { setIsPlaying(false); startCrop(); setTool('crop'); return }
+    if (onCropClip(cropTarget.id)) { setTool(null); onSelect(cropTarget.id, 'replace') }
+  }
+  // Z: frame a zoom on the same clip C would crop. The playhead moves into it so its picture shows.
+  const [zoomClipId, setZoomClipId] = useState<string | null>(null)
+  const zoomClip = tool === 'zoom' ? clips.find(clip => clip.id === zoomClipId) ?? null : null
+  const openZoom = (target: Clip | null = cropTarget) => {
+    if (!hasProject || !target || target.kind !== 'video' || clipRotation(target)) return
+    setIsPlaying(false)
+    if (!isActive(target, currentTime)) setTime(target.timelineStart + Math.min(0.2, clipLength(target) / 2))
+    onSelect(target.id, 'replace')
+    setZoomClipId(target.id)
+    setTool('zoom')
+  }
+  const setClipZoom = (patch: Partial<NonNullable<Clip['zoom']>> | null) => {
+    if (!zoomClip) return
+    const next = patch === null ? undefined : { x: 0, y: 0, size: 0.5, style: 'punch' as const, ...zoomClip.zoom, ...patch }
+    onClipsChange(clips.map(clip => clip.id === zoomClip.id ? { ...clip, zoom: next } : clip))
+  }
   const canSplit = clipsAt(clips, currentTime).some(clip => currentTime - clip.timelineStart >= 0.1 && clipEnd(clip) - currentTime >= 0.1)
 
   useEffect(() => {
@@ -730,8 +785,10 @@ export default function Editor({
         if (!selectedIds.length) { event.preventDefault(); setTime(currentTime + (k === 'ArrowLeft' ? -1 : 1) * (event.shiftKey ? 10 : 1) / fps); return }
         event.preventDefault(); nudge((k === 'ArrowLeft' ? -1 : 1) * (event.shiftKey ? 10 : 1) / fps, 0)
       } else if ((k === 'ArrowUp' || k === 'ArrowDown') && selectedIds.length) { event.preventDefault(); nudge(0, k === 'ArrowUp' ? 1 : -1) }
+      else if (k.toLowerCase() === 'c') { event.preventDefault(); cropClip() }
+      else if (k.toLowerCase() === 'z') { event.preventDefault(); if (tool === 'zoom') setTool(null); else openZoom() }
       else if (k.toLowerCase() === 't' && hasProject) { event.preventDefault(); setIsPlaying(false); setTool(current => current === 'crop' ? null : current); onAddText(); focusText() }
-      else if (k === 'Escape') { if (openMenu) setOpenMenu(null); else onClearSelection() }
+      else if (k === 'Escape') { if (openMenu) setOpenMenu(null); else if (tool) setTool(null); else onClearSelection() }
       else if (k === 'Home') { event.preventDefault(); setTime(0) }
       else if (k === 'End') { event.preventDefault(); setTime(duration) }
     }
@@ -783,21 +840,18 @@ export default function Editor({
       <section className="panel panel-preview">
         <div ref={previewRef} className={`video-preview-frame${hasProject ? '' : ' is-empty'}`} onClick={() => { if (draggedLayer.current) { draggedLayer.current = false; return } if (hasProject) togglePlayback() }}>
           {!hasProject && <div className="preview-empty" onClick={event => event.stopPropagation()}>
-            <div className="preview-empty-mark"><Icon name="video" size={26} /></div>
-            <div className="preview-empty-title">Drop video, audio or images anywhere</div>
-            <div className="surface-note">Or paste a link from almost any video, social or music site.</div>
-            <div className="preview-empty-sites">{LINK_SITE_GROUPS.flatMap(group => group.sites).slice(0, 8).map(site => <span key={site}>{site}</span>)}<span>+ 1,000 more</span></div>
-            <button className="btn-primary" onClick={onImport}><Icon name="plus" size={14} /><span>Import media</span></button>
+            <button className="btn-primary" onClick={onImport} aria-label="Import media"><Icon name="plus" size={14} /><span>Import media</span></button>
+            <span className="preview-empty-hint">or drop files, or paste a link</span>
           </div>}
           {displayBounds && <div className="frame-mask" style={{ left: displayBounds.left, top: displayBounds.top, width: displayBounds.width, height: displayBounds.height }} />}
           {displayBounds && <div className="frame-layers" style={{ left: displayBounds.left, top: displayBounds.top, width: displayBounds.width, height: displayBounds.height }}>
             {layers.map(clip => <VideoLayer key={clip.id} clip={clip} asset={assetFor(clip)} previewPath={previewPaths[assetFor(clip)?.metadata.filePath ?? '']} bounds={displayBounds} frameAspect={frameAspect}
-              time={currentTime} playing={isPlaying} rate={playbackRate} muted={muteAudio} onPointerDown={event => startLayerDrag(event, clip, 'move')} />)}
+              time={currentTime} playing={isPlaying} rate={playbackRate} muted={muteAudio} unzoomed={zoomClip?.id === clip.id} onPointerDown={event => startLayerDrag(event, clip, 'move')} onContextMenu={event => openClipMenu(event, clip)} />)}
           </div>}
           {displayBounds && texts.length > 0 && <TextOverlay clips={texts} bounds={displayBounds} selectedIds={selectedIds}
-            onPointerDown={(event, clip) => startLayerDrag(event, clip, 'move')} onDoubleClick={clip => { onSelect(clip.id, 'replace'); focusText() }} />}
+            onPointerDown={(event, clip) => startLayerDrag(event, clip, 'move')} onDoubleClick={clip => { onSelect(clip.id, 'replace'); focusText() }} onContextMenu={openClipMenu} />}
           {displayBounds && <LayerFrames clips={layers.filter(clip => isActive(clip, currentTime))} media={media} bounds={displayBounds} frameAspect={frameAspect} selectedIds={selectedIds}
-            onResizeDown={(event, clip) => startLayerDrag(event, clip, 'resize')} onRotateDown={(event, clip) => startLayerDrag(event, clip, 'rotate')} />}
+            onResizeDown={(event, clip, handle) => startLayerDrag(event, clip, 'resize', handle)} onRotateDown={(event, clip) => startLayerDrag(event, clip, 'rotate')} />}
           {displayBounds && layerDraft && canvasGuides.x !== null && <div className="canvas-guide is-vertical" style={{ left: displayBounds.left + canvasGuides.x * displayBounds.width, top: displayBounds.top, height: displayBounds.height }} />}
           {displayBounds && layerDraft && canvasGuides.y !== null && <div className="canvas-guide is-horizontal" style={{ top: displayBounds.top + canvasGuides.y * displayBounds.height, left: displayBounds.left, width: displayBounds.width }} />}
           {trimming && <output className="trim-timecode">{trimming.startSeconds.toFixed(2)} – {trimming.endSeconds.toFixed(2)}</output>}
@@ -811,14 +865,19 @@ export default function Editor({
               </div>
             </div>
           )}
-          {hasProject && !isPlaying && duration > 0 && !trimming && !cropBoxStyle && (
+          {displayBounds && zoomClip && isActive(zoomClip, currentTime) && (() => {
+            const box = pictureBox(zoomClip, pictureAspect(zoomClip, assetFor(zoomClip), frameAspect), frameAspect)
+            return <ZoomOverlay rect={{ left: displayBounds.left + box.x * displayBounds.width, top: displayBounds.top + box.y * displayBounds.height, width: box.width * displayBounds.width, height: box.height * displayBounds.height }}
+              zoom={clipZoom(zoomClip)} onChange={box => setClipZoom(box)} />
+          })()}
+          {hasProject && !isPlaying && duration > 0 && !trimming && !cropBoxStyle && tool !== 'zoom' && (
             <button className="preview-play" onClick={event => { event.stopPropagation(); togglePlayback() }} aria-label="Play preview" title={currentTime > 0 ? 'Resume' : 'Play'}><Icon name="play" size={22} /></button>
           )}
         </div>
 
         {hasProject && tool !== 'crop' && selectedText && <TextStrip clip={selectedText} onChange={replaceClip} />}
-        {hasProject && tool === 'transform' && !selectedText && <TransformStrip clip={selectedVideo} onChange={next => onClipsChange(clips.map(clip => clip.id === next.id ? next : clip))} />}
-        {hasProject && tool === 'crop' && <CropStrip crop={crop} frameWidth={frameWidth} frameHeight={frameHeight} onChange={onCropChange} />}
+        {hasProject && tool === 'zoom' && <ZoomStrip zoom={zoomClip ? clipZoom(zoomClip) : null} onStyle={style => setClipZoom({ style })} onRemove={() => setClipZoom(null)} onDone={() => setTool(null)} />}
+        {hasProject && tool === 'crop' && <CropStrip crop={crop} frameWidth={frameWidth} frameHeight={frameHeight} onChange={onCropChange} onCropClip={cropTarget ? cropClip : undefined} />}
         <div className="timeline-toolbar" ref={toolbarRef} role="toolbar" aria-label="Timeline editing">
           <button className="icon-button is-primary" onClick={togglePlayback} disabled={toolbarDisabled} aria-label={isPlaying ? 'Pause' : 'Play'} title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}><Icon name={isPlaying ? 'pause' : 'play'} size={15} /></button>
           <button className="icon-button" onClick={() => seekBy(-5)} disabled={toolbarDisabled} aria-label="Back five seconds" title="Back 5 seconds"><Icon name="skip-back" size={15} /></button>
@@ -831,8 +890,8 @@ export default function Editor({
           <button className="icon-button" onClick={onRemoveSelected} disabled={!selectedIds.length} aria-label="Remove clip" title="Remove selected (Delete)"><Icon name="trash" size={15} /></button>
           <button className="icon-button" onClick={event => { const r = event.currentTarget.getBoundingClientRect(); setOpenMenu(openMenu ? null : { x: r.left, y: r.top - 6, up: true, clip: null }) }} disabled={!selectedIds.length} aria-label="Clip actions" title="More clip actions" aria-expanded={Boolean(openMenu)}>⋯</button>
           <span className="timeline-divider" />
-          <button className={`tool-button${tool === 'transform' ? ' is-on' : ''}`} onClick={() => toggleTool('transform')} disabled={toolbarDisabled} aria-pressed={tool === 'transform'} title="Move, resize and fade the selected clip"><Icon name="move" size={14} /><span>Transform</span></button>
-          <button className={`tool-button${tool === 'crop' ? ' is-on' : ''}${crop.enabled ? ' has-crop' : ''}`} onClick={() => toggleTool('crop')} disabled={toolbarDisabled} aria-pressed={tool === 'crop'} title={crop.enabled ? `Crop: ${crop.width} × ${crop.height}` : 'Crop the frame'}><Icon name="crop" size={14} /><span>Crop</span></button>
+          <button className={`tool-button${tool === 'crop' ? ' is-on' : ''}${crop.enabled ? ' has-crop' : ''}`} onClick={() => toggleTool('crop')} disabled={toolbarDisabled} aria-pressed={tool === 'crop'} title={crop.enabled ? `Crop: ${crop.width} × ${crop.height}` : 'Crop (C crops just one clip)'}><Icon name="crop" size={14} /><span>Crop</span></button>
+          <button className={`tool-button${tool === 'zoom' ? ' is-on' : ''}`} onClick={() => tool === 'zoom' ? setTool(null) : openZoom()} disabled={toolbarDisabled || !cropTarget || Boolean(clipRotation(cropTarget))} aria-pressed={tool === 'zoom'} title="Zoom into part of a clip (Z)"><Icon name="zoom" size={14} /><span>Zoom</span></button>
           <button className="tool-button" onClick={() => { setIsPlaying(false); setTool(current => current === 'crop' ? null : current); onAddText(); focusText() }} disabled={toolbarDisabled} title="Add a text overlay at the playhead (T)"><Icon name="text" size={14} /><span>Text</span></button>
           <CanvasMenu project={project} media={media} disabled={toolbarDisabled} onChange={next => { setTool(current => current === 'crop' ? null : current); onProjectChange(next) }} />
           <span className="timeline-toolbar-spacer" />
@@ -889,7 +948,7 @@ export default function Editor({
           <div ref={viewportRef} className="timeline-viewport"
             onPointerDown={startMarquee} onPointerMove={moveMarquee} onPointerUp={event => endMarquee(event)} onPointerCancel={event => endMarquee(event, true)}
             onDragOver={event => {
-              if (!event.dataTransfer.types.some(type => type === MEDIA_MIME || type === 'Files')) return
+              if (!event.dataTransfer.types.includes(MEDIA_MIME) && !isOutsideDrag(event.dataTransfer.types)) return
               event.preventDefault()
               dragPointer.current = { x: event.clientX, y: event.clientY }
               const placement = placementAt(event.clientX, event.clientY)
@@ -900,13 +959,12 @@ export default function Editor({
               event.preventDefault()
               const placement = placementAt(event.clientX, event.clientY)
               finishDrop()
-              if (event.dataTransfer.files.length) {
-                event.stopPropagation()
-                onDropFiles(Array.from(event.dataTransfer.files, file => window.electronAPI.getPathForFile(file)).filter(Boolean), placement)
-                return
-              }
               const ids = parseMediaIds(event.dataTransfer.getData(MEDIA_MIME))
-              if (ids.length) onInsertMedia(ids, placement)
+              if (ids.length) { onInsertMedia(ids, placement); return }
+              if (isOutsideDrag(event.dataTransfer.types)) {
+                event.stopPropagation()
+                onDropData(readDrop(event.dataTransfer, window.electronAPI.getPathForFile), placement)
+              }
             }}>
             <div style={{ width: `calc(${zoom * 100 * renderSpan / axisSpan}% + ${zoom > 1 ? END_PAD : 0}px)` }}>
               <div ref={contentRef} className="timeline-content" data-span={renderSpan} style={{ width: `calc(100% - ${zoom > 1 ? END_PAD : 0}px)` }}>
@@ -914,7 +972,6 @@ export default function Editor({
                   onPointerDown={startScrub} onPointerMove={moveScrub} onPointerUp={endScrub} onPointerCancel={endScrub}>
                   {ticks.map(tick => <span key={tick} className="timeline-tick" style={{ left: `${tick / renderSpan * 100}%` }}>{formatRulerTime(tick, step)}</span>)}
                 </div>
-                {clips.length === 0 && <div className="timeline-empty-hint">{hasProject ? 'Drop clips on any track' : 'Drop video, audio or images here, or paste a link'}</div>}
                 {textTracks.length > 0 && <Tracks kind="text" tracks={textTracks} clips={displayClips.filter(clip => clip.kind === 'text')} media={media} span={renderSpan} selectedIds={selectedIds}
                   disabledTracks={[]} draggingIds={gestureDraft && !gestureDraft.trimming ? Object.keys(gestureDraft.clips) : []} dropHint={laneGhost}
                   time={currentTime} playing={isPlaying} rate={playbackRate} muteAll={muteAudio}
@@ -940,12 +997,23 @@ export default function Editor({
           <button role="menuitem" onClick={() => { onDuplicate(); setOpenMenu(null) }}>Duplicate</button>
           {menuClip?.kind === 'text' && <button role="menuitem" onClick={() => { onSelect(menuClip.id, 'replace'); setOpenMenu(null); focusText() }}>Edit text</button>}
           {menuClip?.kind !== 'text' && <button role="menuitem" aria-label="Reset trim" disabled={!menuClip} onClick={() => { if (menuClip) replaceClip({ ...menuClip, startSeconds: 0, endSeconds: sourceLength(menuClip) }); setOpenMenu(null) }}>Reset trim</button>}
+          {menuClip && menuClip.kind !== 'audio' && <>
+            <span className="timeline-menu-divider" />
+            <button role="menuitem" onClick={() => { onRestack('front'); setOpenMenu(null) }}>Bring to front<kbd>Ctrl+Shift+]</kbd></button>
+            <button role="menuitem" onClick={() => { onRestack('forward'); setOpenMenu(null) }}>Bring forward<kbd>Ctrl+]</kbd></button>
+            <button role="menuitem" onClick={() => { onRestack('backward'); setOpenMenu(null) }}>Send backward<kbd>Ctrl+[</kbd></button>
+            <button role="menuitem" onClick={() => { onRestack('back'); setOpenMenu(null) }}>Send to back<kbd>Ctrl+Shift+[</kbd></button>
+            <span className="timeline-menu-divider" />
+          </>}
           {menuClip?.kind === 'video' && <>
-            <button role="menuitem" onClick={() => { editSelected(clip => clip.kind === 'video' ? { ...clip, ...FULL_FRAME } : clip); setOpenMenu(null) }}>Fill frame</button>
+            <button role="menuitem" onClick={() => { editSelected(clip => clip.kind === 'video' ? { ...clip, ...FILL_FRAME } : clip); setOpenMenu(null) }}>Fill frame</button>
             <button role="menuitem" onClick={() => { editSelected(clip => clip.kind === 'video' ? { ...clip, ...PIP_FRAME } : clip); setOpenMenu(null) }}>Picture-in-picture</button>
             <button role="menuitem" onClick={() => { editSelected(clip => clip.kind === 'video' ? turnClip(clip, 90) : clip); setOpenMenu(null) }}>Rotate right 90°</button>
             <button role="menuitem" onClick={() => { editSelected(clip => clip.kind === 'video' ? turnClip(clip, -90) : clip); setOpenMenu(null) }}>Rotate left 90°</button>
           </>}
+          {menuClip?.kind === 'video' && <button role="menuitem" onClick={() => { setOpenMenu(null); openZoom(menuClip) }} disabled={Boolean(clipRotation(menuClip))}>{menuClip.zoom ? 'Edit zoom' : 'Zoom…'}<kbd>Z</kbd></button>}
+          {menuClip?.zoom && <button role="menuitem" onClick={() => { editSelected(clip => ({ ...clip, zoom: undefined })); setOpenMenu(null) }}>Remove zoom</button>}
+          {menuClip?.crop && <button role="menuitem" onClick={() => { editSelected(clip => ({ ...clip, crop: undefined })); setOpenMenu(null) }}>Remove crop</button>}
           {menuClip?.kind !== 'text' && <button role="menuitem" onClick={() => { editSelected(clip => clip.kind === 'text' ? clip : { ...clip, muted: !(menuClip?.muted ?? false) }); setOpenMenu(null) }}>{menuClip?.muted ? 'Unmute' : 'Mute'}</button>}
           <span className="timeline-menu-divider" />
           <button role="menuitem" onClick={() => { onRemoveSelected(); setOpenMenu(null) }}>Remove</button>

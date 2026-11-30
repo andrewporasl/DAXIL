@@ -7,7 +7,7 @@
 # whole macOS release (v0.3.0 and v0.4.0 shipped without a Mac build). Rerunning is safe: dmgbuild
 # overwrites its output and uses a fresh temporary image each time.
 #
-# Usage: scripts/build-mac-dmg.sh [arch]   (default arm64; run after `electron-builder --mac zip --<arch>`)
+# Usage: scripts/build-mac-dmg.sh [arch]   (default arm64; run after `electron-builder --mac dir --<arch>`)
 set -uo pipefail
 
 arch="${1:-arm64}"
@@ -15,7 +15,7 @@ app="dist/mac-${arch}/DAXIL.app"
 attempts=4
 
 if [ ! -d "$app" ]; then
-  echo "::error::$app is missing. Package the app first (electron-builder --mac zip --$arch)."
+  echo "::error::$app is missing. Package the app first (electron-builder --mac dir --$arch)."
   exit 1
 fi
 

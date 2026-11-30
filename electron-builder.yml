@@ -32,7 +32,6 @@ mac:
   identity: null
   target:
     - target: dmg
-    - target: zip
   icon: resources/icon.icns
 win:
   files:
@@ -40,9 +39,6 @@ win:
     - "!node_modules/ffprobe-static/bin/win32/ia32/**"
   target:
     - target: nsis
-      arch:
-        - x64
-    - target: zip
       arch:
         - x64
   icon: resources/icon.ico
@@ -57,9 +53,6 @@ linux:
     - "!node_modules/ffprobe-static/bin/linux/ia32/**"
   target:
     - target: AppImage
-      arch:
-        - x64
-    - target: tar.gz
       arch:
         - x64
   icon: resources/icon.png

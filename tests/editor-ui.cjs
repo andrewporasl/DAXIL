@@ -40,6 +40,8 @@ app.whenReady().then(async () => {
     let discarded = []
     ipcMain.handle('download:discard', (_, files) => { discarded.push(...files); return files.length })
     ipcMain.handle('download:cancel', () => {})
+    const revealed = []
+    ipcMain.handle('shell:open-folder', (_, file) => { revealed.push(file) })
     ipcMain.handle('ffmpeg:measure', () => 123456)
     let previewed
     ipcMain.handle('ffmpeg:video-preview', (_, options) => { previewed = options; return { path: source, sizeBytes: 54321 } })
@@ -50,6 +52,15 @@ app.whenReady().then(async () => {
     // Pasted picture data is saved by main; here it lands in the work folder.
     let pastedSaves = []
     ipcMain.handle('media:save-pasted', (_, bytes, type) => { const file = path.join(work, `pasted ${pastedSaves.length + 1}.png`); fs.writeFileSync(file, Buffer.from(bytes)); pastedSaves.push({ file, type }); return file })
+    // Pictures dragged in from a browser: the download is faked with the test logo.
+    const webFetches = []
+    let failWebFetch = null
+    ipcMain.handle('media:fetch-dropped', (_, url, referrer) => {
+      webFetches.push(referrer ? { url, referrer } : { url })
+      if (url === failWebFetch) throw new Error('The site refused the picture (HTTP 403).')
+      const file = path.join(work, `pasted web ${webFetches.length}.png`); fs.copyFileSync(logo, file); return file
+    })
+    ipcMain.handle('media:keep-dropped', (_, files) => files)
     const isPasted = file => path.basename(file).startsWith('pasted ')
     ipcMain.handle('ffprobe:metadata', (_, file = source) => file === logo || isPasted(file) ? { filePath: file, fileName: path.basename(file), durationSeconds: 0, width: 100, height: 100, format: 'png', videoCodec: 'png', audioCodec: 'none', videoBitrate: 0, audioBitrate: 0, totalBitrate: 0, fileSizeBytes: fs.statSync(logo).size, fps: 25, still: true } : ({ filePath: file, fileName: path.basename(file), durationSeconds: file === secondSource || isDownload(file) ? 2 : 8, width: file === audioSource ? 0 : 320, height: file === audioSource ? 0 : 180, format: 'mp4', videoCodec: 'h264', audioCodec: file === audioSource ? 'pcm_s16le' : 'none', videoBitrate: 100000, audioBitrate: 0, totalBitrate: 100000, fileSizeBytes: fs.statSync(source).size, fps: 30 }))
     ipcMain.handle('ffmpeg:thumbnails', () => ['data:image/jpeg;base64,' + thumbnail.toString('base64')])
@@ -70,7 +81,8 @@ app.whenReady().then(async () => {
     window = new BrowserWindow({ width: 1280, height: 820, show: false, webPreferences: { preload: path.join(root, 'out/preload/preload.js'), sandbox: false, backgroundThrottling: false, offscreen: true } })
     const contents = window.webContents
     const bounded = (promise, label) => Promise.race([promise, new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error(`Timed out: ${label}`)), 8000); timer.unref() })])
-    const js = script => bounded(contents.executeJavaScript(script, true), script.slice(0, 100))
+    const js = script => bounded(contents.executeJavaScript(script, true), script.slice(0, 100)).catch(error => { throw new Error(`${error.message}
+  in: ${script.slice(0, 200)}`) })
     const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
     const waitFor = async (condition, message) => {
       const deadline = Date.now() + 8000
@@ -105,12 +117,18 @@ app.whenReady().then(async () => {
       await js(`window.dragData = new DataTransfer(); document.querySelectorAll('.media-asset')[${index}].dispatchEvent(new DragEvent('dragstart', { bubbles:true, dataTransfer:window.dragData }))`)
       await js(`(() => { const lane = document.querySelector(${JSON.stringify(selector)}); const r = lane.getBoundingClientRect(); const x = r.left + r.width * ${fraction}; lane.dispatchEvent(new DragEvent('dragover', { bubbles:true, cancelable:true, dataTransfer:window.dragData, clientX:x, clientY:r.top + 8 })); lane.dispatchEvent(new DragEvent('drop', { bubbles:true, cancelable:true, dataTransfer:window.dragData, clientX:x, clientY:r.top + 8 })) })()`)
     }
+    const submitLink = () => js(`document.querySelector('.link-box-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); true`)
     const setInput = (selector, value) => js(`(() => { const input = document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', { bubbles: true })) })()`)
 
     if (process.env.DAXIL_TEST_URL) await window.loadURL(process.env.DAXIL_TEST_URL)
     else await window.loadFile(path.join(root, 'out/renderer/index.html'))
     contents.debugger.attach('1.3')
     await js('window.confirm = () => true; true')
+
+    // Before anything is imported there is one way in: the Import button (or a drop, or a pasted link).
+    assert.equal(await count('[aria-label="Import media"]'), 1, 'one import button on the empty screen')
+    assert.equal(await count('.media-asset, .link-box-add, .link-box-gif'), 0)
+    fs.writeFileSync(path.join(root, 'out/editor-ui-empty.png'), (await contents.capturePage()).toPNG())
 
     // Import → the first video becomes the project and lands on V1.
     await click('[aria-label="Import media"]')
@@ -173,7 +191,6 @@ app.whenReady().then(async () => {
 
     // Selecting the lower picture doesn't lift it: V2 still covers it, but its outline and handles show on top.
     // First slide the V2 clip back over the V1 clip so both are on screen at once.
-    const transformButton = `Array.from(document.querySelectorAll('.tool-button')).find(button => button.textContent === 'Transform')`
     const under = (await clipsOn('.clip-video')).find(clip => clip.track === 0)
     const underLength = under.out - under.in
     await drag('.track-video[data-track="1"] .clip-video', (under.start + underLength / 3 - stacked.start) * await pps())
@@ -192,12 +209,13 @@ app.whenReady().then(async () => {
     assert.deepEqual(await js(`Array.from(document.querySelectorAll('.frame-layers .layer'), layer => layer.dataset.id)`), [lowerId, upperId], 'layers stay in track order')
     assert.ok(await js(`Array.from(document.querySelectorAll('.frame-layers .layer')).every(layer => getComputedStyle(layer).zIndex === 'auto')`), 'no layer is raised')
     assert.equal(await count('.layer-frame'), 2, 'every picture on screen has an outline')
-    assert.ok(await js(`getComputedStyle(document.querySelector('.layer-frame:not(.is-selected)')).outlineStyle === 'solid'`), 'unselected pictures keep a faint outline')
+    assert.ok(await js(`getComputedStyle(document.querySelector('.layer-frame:not(.is-selected)')).outlineStyle === 'none'`), 'an unselected picture has no border')
+    assert.ok(await js(`getComputedStyle(document.querySelector('.layer-frame.is-selected')).outlineStyle === 'solid'`), 'the selected one does')
+    assert.deepEqual(await js(`Array.from(document.querySelectorAll('.layer-frame.is-selected .layer-resize-handle'), handle => handle.dataset.handle)`), ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'], 'a handle on every corner and edge')
     assert.equal(await count('.layer-frame.is-selected .layer-rotate-handle'), 1, 'the selected picture has a rotate handle')
 
-    // Rotate: a quarter turn from the Transform strip, then a free drag of the handle about the centre.
-    await js(`${transformButton}.click()`)
-    await waitFor(async () => await count('[aria-label="Rotate right 90°"]') === 1, 'the transform strip has no rotate buttons')
+    // Rotate: a quarter turn from the clip panel, then a free drag of the handle about the centre.
+    await waitFor(async () => await count('[aria-label="Rotate right 90°"]') === 1, 'the clip panel has no rotate buttons')
     // Opening the strip shrinks the preview a frame or two later; measure once the outline holds still.
     const settled = async selector => {
       let last = await rect(selector)
@@ -231,9 +249,70 @@ app.whenReady().then(async () => {
     await click('[aria-label="Undo edit"]')
     await click('[aria-label="Undo edit"]')
     await waitFor(() => js(`!document.querySelector('.layer[data-id=${JSON.stringify(lowerId)}]').style.transform`), 'undo did not stand the picture upright again')
-    await js(`${transformButton}.click()`)
     await click('[aria-label="Undo edit"]')
     assert.equal((await clipsOn('.clip-video')).find(clip => clip.track === 1).start, stacked.start, 'undo slides V2 back')
+
+    // Resizing like Photoshop: an edge stretches one side, a corner keeps the shape, Shift on a corner
+    // changes width and height separately. The opposite edge or corner stays put each time.
+    // (Alt, modifier 1, turns snapping off so the sizes are exact; Shift is 8.)
+    const upperRow = await rect('.track-video[data-track="1"] .clip-video')
+    await clickAt(upperRow.x + 12, upperRow.y + upperRow.height / 2)
+    await seekTo((stacked.start + 0.1) / await span())
+    await waitFor(() => js(`document.querySelector('.layer-frame.is-selected')?.dataset.id === ${JSON.stringify(upperId)}`), 'the V2 picture is not selected')
+    const dragHandle = async (name, dx, dy, modifiers) => {
+      const box = await rect(`.layer-frame.is-selected .layer-resize-handle[data-handle="${name}"]`)
+      const x = box.x + box.width / 2, y = box.y + box.height / 2
+      const mouse = (type, px, py, buttons) => bounded(contents.debugger.sendCommand('Input.dispatchMouseEvent', { type, x: px, y: py, modifiers, button: type === 'mouseMoved' ? 'none' : 'left', buttons, clickCount: type === 'mouseMoved' ? 0 : 1 }), type)
+      await mouse('mouseMoved', x, y, 0)
+      await mouse('mousePressed', x, y, 1)
+      for (let step = 1; step <= 6; step++) { await mouse('mouseMoved', x + dx * step / 6, y + dy * step / 6, 1); await pause(16) }
+      await mouse('mouseReleased', x + dx, y + dy, 0)
+      await frames()
+      return settled('.layer-frame.is-selected')
+    }
+    const near = (a, b) => Math.abs(a - b) < 1.5
+    const f0 = await settled('.layer-frame.is-selected')
+    const f1 = await dragHandle('w', 60, 0, 1)
+    assert.ok(near(f1.x, f0.x + 60) && near(f1.width, f0.width - 60) && near(f1.height, f0.height) && near(f1.x + f1.width, f0.x + f0.width), `the left edge narrows it alone: ${JSON.stringify([f0, f1])}`)
+    const layerBox = await rect(`.layer[data-id=${JSON.stringify(upperId)}]`)
+    assert.ok(near(layerBox.width, f1.width) && near(layerBox.height, f1.height), 'the picture is stretched to its frame')
+    const f2 = await dragHandle('nw', 50, 10, 1)
+    assert.ok(near(f2.width / f2.height, f1.width / f1.height) && f2.width < f1.width - 20, `a corner keeps the shape: ${JSON.stringify([f1, f2])}`)
+    assert.ok(near(f2.x + f2.width, f1.x + f1.width) && near(f2.y + f2.height, f1.y + f1.height), 'the opposite corner stays put')
+    fs.writeFileSync(path.join(root, 'out/editor-ui-resize.png'), (await contents.capturePage()).toPNG())
+    const seHandle = await rect('.layer-frame.is-selected .layer-resize-handle[data-handle="se"]')
+    assert.ok(await js(`document.elementFromPoint(${seHandle.x + seHandle.width / 2}, ${seHandle.y + seHandle.height / 2})?.dataset.handle === 'se'`), 'a handle on the frame edge is not cut off by the preview')
+    const f3 = await dragHandle('se', -30, -40, 9)
+    assert.ok(near(f3.width, f2.width - 30) && near(f3.height, f2.height - 40) && near(f3.x, f2.x) && near(f3.y, f2.y), `Shift on a corner sets width and height separately: ${JSON.stringify([f2, f3])}`)
+    for (let n = 0; n < 3; n++) await click('[aria-label="Undo edit"]')
+    const back = await settled('.layer-frame.is-selected')
+    assert.ok(near(back.width, f0.width) && near(back.height, f0.height), 'undo restores the size')
+
+    // Layer order: the Layers panel lists what's on screen, top first. Ctrl+[ sends the selected picture
+    // back, the panel's arrow brings it forward again, and the preview's right-click menu has the same.
+    const layerRows = () => js(`Array.from(document.querySelectorAll('.layer-list .layer-row'), row => row.dataset.id)`)
+    const stackOrder = () => js(`Array.from(document.querySelectorAll('.frame-layers .layer'), layer => layer.dataset.id)`)
+    // Slide V2 back over V1 so both are on screen.
+    await drag('.track-video[data-track="1"] .clip-video', (under.start + underLength / 3 - stacked.start) * await pps())
+    await seekTo(((await clipsOn('.clip-video')).find(clip => clip.track === 1).start + 0.1) / await span())
+    await waitFor(async () => (await layerRows()).length === 2, 'both pictures are not listed as layers')
+    assert.deepEqual(await layerRows(), [upperId, lowerId], 'the Layers panel lists the top picture first')
+    assert.equal(await js(`document.querySelector('.layer-row.is-selected')?.dataset.id`), upperId, 'the selected picture is marked')
+    await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: '[', code: 'BracketLeft', ctrlKey: true, bubbles: true, cancelable: true })); true`)
+    await waitFor(async () => JSON.stringify(await layerRows()) === JSON.stringify([lowerId, upperId]), 'Ctrl+[ did not send the picture back')
+    assert.deepEqual(await stackOrder(), [upperId, lowerId], 'the preview restacks with it')
+    assert.equal(await count('.track-video'), 3, 'no extra track is left behind')
+    assert.ok(await js(`document.querySelector('.layer-row[data-id=${JSON.stringify(upperId)}] [aria-label^="Send"]').disabled`), 'the bottom layer cannot go lower')
+    await js(`document.querySelector('.layer-row[data-id=${JSON.stringify(upperId)}] [aria-label^="Bring"]').click()`)
+    await waitFor(async () => JSON.stringify(await layerRows()) === JSON.stringify([upperId, lowerId]), 'the panel arrow did not bring it forward')
+    const upperLayer = await rect(`.layer[data-id=${JSON.stringify(upperId)}]`)
+    await js(`document.querySelector('.layer[data-id=${JSON.stringify(upperId)}]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: ${upperLayer.x + 5}, clientY: ${upperLayer.y + 5} }))`)
+    await js(`Array.from(document.querySelectorAll('[role="menuitem"]')).find(button => button.textContent.startsWith('Send to back')).click()`)
+    await waitFor(async () => JSON.stringify(await layerRows()) === JSON.stringify([lowerId, upperId]), 'Send to back from the preview menu did not work')
+    for (let n = 0; n < 3; n++) await click('[aria-label="Undo edit"]')
+    assert.deepEqual(await layerRows(), [upperId, lowerId], 'undo restores the order')
+    await click('[aria-label="Undo edit"]')
+    assert.equal((await clipsOn('.clip-video')).find(clip => clip.track === 1).start, stacked.start, 'and the slide')
 
     // Dragging the top clip up onto the spare V3 doesn't open yet another track: it stays on V2.
     const v3Row = await rect('.track-video[data-track="2"]')
@@ -352,7 +431,8 @@ app.whenReady().then(async () => {
     assert.ok(toolbar.height < 40, 'editing controls should stay compact')
     assert.equal(await js('document.querySelectorAll(".timeline-editor input").length'), 0)
     const headings = await js(`Array.from(document.querySelectorAll('.inspector-heading .section-title'), h => h.textContent)`)
-    assert.deepEqual(headings, ['Clip properties', 'Compression', 'Export'])
+    assert.equal(headings[headings.length - 1], 'Export')
+    assert.ok(!headings.includes('Compression'), 'compression is part of export')
 
     // Crop and transform live on the timeline toolbar as compact strips.
     const toolButton = label => `Array.from(document.querySelectorAll('.tool-button')).find(button => button.textContent === '${label}')`
@@ -367,10 +447,73 @@ app.whenReady().then(async () => {
     await js(`${toolButton('Crop')}.click()`)
     await js(`Array.from(document.querySelectorAll('.tool-chip')).find(button => button.textContent === 'Reset').click()`)
     await waitFor(() => js('!document.querySelector(".crop-box")'), 'crop reset did not clear the crop')
-    await js(`${toolButton('Transform')}.click()`)
-    await waitFor(() => js('Boolean(document.querySelector(".tool-strip .tool-strip-tag:not(.is-crop)"))'), 'transform strip did not open')
-    await js(`${toolButton('Transform')}.click()`)
-    assert.ok(!(await js('Boolean(document.querySelector(".tool-strip"))')), 'transform strip closes')
+
+    // Crop just one cut: C opens the crop box, C again gives it to the selected clip alone. Undo puts it back.
+    const cutClip = (await clipsOn('.track-video[data-track="0"] .clip-video'))[0]
+    const cutId = await js(`document.querySelector('.track-video[data-track="0"] .clip-video').dataset.id`)
+    await seekTo((cutClip.start + 0.2) / await span())
+    const cutBox = await rect('.track-video[data-track="0"] .clip-video')
+    await clickAt(cutBox.x + 12, cutBox.y + cutBox.height / 2)
+    const pressC = () => js(`document.activeElement && document.activeElement.blur(); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', bubbles: true, cancelable: true })); true`)
+    await pressC()
+    await waitFor(() => js('Boolean(document.querySelector(".crop-box"))'), 'C did not open the crop box')
+    assert.ok(await js(`Boolean(Array.from(document.querySelectorAll('.tool-chip')).find(button => button.textContent.startsWith('Crop clip')))`), 'the crop strip offers to crop just the clip')
+    await js(`Array.from(document.querySelectorAll('.tool-segment button')).find(button => button.textContent === '1:1').click()`)
+    await pressC()
+    await waitFor(() => js(`Boolean(document.querySelector('.clip[data-id=${JSON.stringify(cutId)}] .clip-flag'))`), 'the clip was not cropped on its own')
+    assert.ok(await js('!document.querySelector(".crop-box")'), 'the frame crop is handed over, not kept for the whole export')
+    const shown = await js(`(() => { const layer = document.querySelector('.layer[data-id=${JSON.stringify(cutId)}]'); const picture = layer.querySelector('.layer-picture').getBoundingClientRect(); const media = layer.querySelector('.layer-video').getBoundingClientRect(); return { picture: picture.width / picture.height, zoom: media.width / picture.width } })()`)
+    assert.ok(Math.abs(shown.picture - 1) < 0.02, `the cut now shows the square crop filling the frame height: ${JSON.stringify(shown)}`)
+    assert.ok(shown.zoom > 1.5, 'only the cropped part of the source shows')
+    exported = null
+    await js(`Array.from(document.querySelectorAll('.export-panel .btn-primary')).find(button => button.textContent.includes('Export')).click()`)
+    await waitFor(() => exported, 'export with a cropped cut was not requested')
+    assert.equal(exported.crop.enabled, false, 'the export frame is not cropped')
+    const croppedCut = exported.clips.find(clip => clip.id === cutId)
+    assert.ok(croppedCut.crop && Math.abs(croppedCut.crop.width * 320 - croppedCut.crop.height * 180) < 2, `the cut exports with its square crop: ${JSON.stringify(croppedCut.crop)}`)
+    assert.equal(exported.clips.filter(clip => clip.crop).length, 1, 'only that cut is cropped')
+    await click('[aria-label="Undo edit"]')
+    await waitFor(() => js(`!document.querySelector('.clip[data-id=${JSON.stringify(cutId)}] .clip-flag')`), 'undo did not uncrop the clip')
+    assert.ok(await js('Boolean(document.querySelector(".crop-box"))'), 'undo brings the crop box back')
+    await click('[aria-label="Redo edit"]')
+    await waitFor(() => js(`Boolean(document.querySelector('.clip[data-id=${JSON.stringify(cutId)}] .clip-flag'))`), 'redo did not crop it again')
+    assert.ok(await js('!document.querySelector(".crop-box")'))
+    await click('[aria-label="Undo edit"]')
+    await waitFor(() => js('Boolean(document.querySelector(".crop-box"))'), 'undo again')
+    await js(`${toolButton('Crop')}.classList.contains('is-on') || ${toolButton('Crop')}.click()`)
+    await js(`Array.from(document.querySelectorAll('.tool-chip')).find(button => button.textContent === 'Reset').click()`)
+    await waitFor(() => js('!document.querySelector(".crop-box")'), 'crop reset did not clear the crop')
+    await js(`${toolButton('Crop')}.classList.contains('is-on') && ${toolButton('Crop')}.click()`)
+
+    // Zoom: Z opens the zoom tool on the selected clip; drag a box on its picture, pick a style.
+    await seekTo((cutClip.start + 0.2) / await span())
+    const cutRow = await rect('.track-video[data-track="0"] .clip-video')
+    await clickAt(cutRow.x + 12, cutRow.y + cutRow.height / 2)
+    await js(`document.activeElement && document.activeElement.blur(); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', bubbles: true, cancelable: true })); true`)
+    await waitFor(() => js('Boolean(document.querySelector(".zoom-overlay"))'), 'Z did not open the zoom tool')
+    const zoomArea = await settled('.zoom-overlay') // the zoom strip opening shrinks the preview a frame later
+    const at = (fx, fy) => ({ x: zoomArea.x + zoomArea.width * fx, y: zoomArea.y + zoomArea.height * fy })
+    const boxFrom = at(0.25, 0.25), boxTo = at(0.75, 0.6)
+    await input('mouseMoved', boxFrom.x, boxFrom.y)
+    await input('mousePressed', boxFrom.x, boxFrom.y, 1)
+    for (let step = 1; step <= 6; step++) { await input('mouseMoved', boxFrom.x + (boxTo.x - boxFrom.x) * step / 6, boxFrom.y + (boxTo.y - boxFrom.y) * step / 6, 1); await pause(16) }
+    await input('mouseReleased', boxTo.x, boxTo.y)
+    await waitFor(() => js(`Boolean(Array.from(document.querySelectorAll('.clip[data-id=${JSON.stringify(cutId)}] .clip-flag')).find(flag => flag.textContent === 'Zoom'))`), 'drawing a box did not add a zoom')
+    assert.equal(await js('document.querySelector(".zoom-label").textContent'), '2.0×', 'the box keeps the shape of the picture: the larger side wins')
+    await js(`Array.from(document.querySelectorAll('[aria-label="Zoom style"] button')).find(button => button.textContent === 'Push in').click()`)
+    exported = null
+    await js(`Array.from(document.querySelectorAll('.export-panel .btn-primary')).find(button => button.textContent.includes('Export')).click()`)
+    await waitFor(() => exported, 'export with a zoom was not requested')
+    const zoomed = exported.clips.find(clip => clip.id === cutId).zoom
+    assert.ok(zoomed && zoomed.style === 'in' && Math.abs(zoomed.x - 0.25) < 0.01 && Math.abs(zoomed.y - 0.25) < 0.01 && Math.abs(zoomed.size - 0.5) < 0.01, `the cut exports with its zoom: ${JSON.stringify(zoomed)}`)
+    await js(`Array.from(document.querySelectorAll('.tool-chip')).find(button => button.textContent === 'Done').click()`)
+    await waitFor(() => js('!document.querySelector(".zoom-overlay")'), 'Done did not close the zoom tool')
+    const zoomTransform = () => js(`document.querySelector('.layer[data-id=${JSON.stringify(cutId)}] .layer-zoom').style.transform`)
+    await seekTo((cutClip.start + (cutClip.out - cutClip.in) * 0.9) / await span())
+    await waitFor(async () => /scale\(1\.[5-9]/.test(await zoomTransform()), 'the preview does not push in')
+    for (let n = 0; n < 2; n++) await click('[aria-label="Undo edit"]')
+    await waitFor(() => js(`!Array.from(document.querySelectorAll('.clip[data-id=${JSON.stringify(cutId)}] .clip-flag')).some(flag => flag.textContent === 'Zoom')`), 'undo did not remove the zoom')
+    assert.equal(await zoomTransform(), '', 'and the picture is whole again')
 
     // Export carries the free-form clips and the project frame.
     exported = null
@@ -382,9 +525,9 @@ app.whenReady().then(async () => {
 
     // Size check and invalidation.
     await js(`Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Get exact').click()`)
-    await waitFor(() => js('document.querySelector(".export-metric-card").textContent.includes("Exact size")'), 'Measured size was not displayed')
+    await waitFor(() => js('document.querySelector(".export-metric-card").textContent.includes("exact")'), 'Measured size was not displayed')
     await js(`document.querySelector('.speed-select').value = '2'; document.querySelector('.speed-select').dispatchEvent(new Event('change', { bubbles:true }))`)
-    assert.ok(!(await js('document.querySelector(".export-metric-card").textContent')).includes('Exact size'), 'changing settings invalidates a measured size')
+    assert.ok(!(await js('document.querySelector(".export-metric-card").textContent')).includes('exact'), 'changing settings invalidates a measured size')
 
     // The canvas can be changed after import; export follows it.
     await click('.canvas-button')
@@ -402,7 +545,7 @@ app.whenReady().then(async () => {
     await waitFor(() => js('document.querySelector(".canvas-button").textContent.includes("16:9")'), 'custom canvas size did not apply')
 
     // Preview renders a short window of the real export and plays it in a popup.
-    await js(`Array.from(document.querySelectorAll('.export-panel button')).find(button => button.textContent.includes('Preview 5s')).click()`)
+    await js(`Array.from(document.querySelectorAll('.export-panel button')).find(button => button.textContent.includes('Preview')).click()`)
     await waitFor(() => js('Boolean(document.querySelector(".preview-modal video"))'), 'preview popup did not open')
     assert.equal(previewed.mode, 'video')
     assert.deepEqual(previewed.project, { width: 320, height: 180, fps: 30 })
@@ -414,7 +557,7 @@ app.whenReady().then(async () => {
 
     // A failed download shows only the reason, not Electron's "Error invoking remote method" wrapper.
     await setInput('.link-box-input', 'https://x.com/hidden/status/1')
-    await click('.link-box-add')
+    await submitLink()
     await waitFor(() => js('Boolean(document.querySelector(".link-modal"))'), 'the link dialog did not open')
     await js(`document.querySelector('.link-modal button.link-choice').click()`)
     await waitFor(() => js('Boolean(document.querySelector(".link-box-error"))'), 'the download error was not shown')
@@ -425,7 +568,7 @@ app.whenReady().then(async () => {
     const beforeLink = (await ranges()).length
     const endBefore = await timelineEnd()
     await setInput('.link-box-input', 'https://x.com/someone/status/1')
-    await click('.link-box-add')
+    await submitLink()
     await waitFor(() => js('Boolean(document.querySelector(".link-modal"))'), 'the link dialog did not open')
     assert.ok((await js('document.querySelector(".link-modal").textContent')).includes('x.com'), 'the dialog names the site')
     assert.equal(await js('document.activeElement && document.activeElement.textContent.includes("Add to media pool")'), true, 'Enter picks the media pool')
@@ -434,9 +577,12 @@ app.whenReady().then(async () => {
     const linkClip = (await clipsOn('.clip-video')).find(clip => clip.track === 0 && Math.abs(clip.start - endBefore) < 0.01)
     assert.ok(linkClip, 'the link lands at the end of V1')
     exported = null
-    // Quick GIF: the name step opens straight away; a blank name keeps the generic download name.
+    // Convert to GIF: a name step, where a blank name keeps the generic download name.
     await setInput('.link-box-input', 'https://youtu.be/abc')
-    await click('.link-box-gif')
+    await submitLink()
+    await waitFor(() => js('Boolean(document.querySelector(".link-choice-go"))'), 'the link dialog did not open')
+    await js(`Array.from(document.querySelectorAll('.link-choice-formats button')).find(button => button.textContent.includes('GIF')).click()`)
+    await click('.link-choice-go')
     await waitFor(() => js('Boolean(document.querySelector(".link-name-step"))'), 'GIF did not ask for a name')
     assert.equal(await js('document.activeElement === document.querySelector(".link-name-input")'), true, 'the name field is focused')
     assert.ok((await js('document.querySelector(".link-name-folder").textContent')).includes(path.join(work, 'converted')), 'GIFs show the converted-links folder')
@@ -453,7 +599,17 @@ app.whenReady().then(async () => {
     await waitFor(() => discarded.some(file => file.endsWith('download2.mp4')), 'the converted download was not deleted')
 
     // A conversion's result never offers to delete the project's own downloads.
-    await waitFor(() => js('document.body.textContent.includes("Export saved")'), 'no result after the GIF')
+    // A conversion ends on a splash naming the file, with a button that shows it in Finder / Explorer.
+    await waitFor(() => js('Boolean(document.querySelector(".converted-modal"))'), 'no splash after the GIF')
+    assert.equal(await js('document.querySelector(".converted-name").textContent'), 'clip2.gif')
+    assert.equal(await count('.result-panel'), 0, 'the right panel stays clear')
+    const revealButton = `document.querySelector('.converted-actions .btn-primary')`
+    assert.match(await js(`${revealButton}.textContent`), /^Show in (Explorer|Finder|folder)$/)
+    assert.equal(await js(`document.activeElement === ${revealButton}`), true, 'Enter shows the file')
+    await js(`${revealButton}.click()`)
+    await waitFor(() => revealed.length === 1, 'the file was not shown')
+    assert.equal(revealed[0], exported.outputPath, 'it shows the converted file itself')
+    assert.equal(await count('.converted-modal'), 0, 'the splash closes')
     assert.equal(await count('.cleanup-prompt'), 0, 'a conversion does not offer to delete pool downloads')
 
     // After a project export, the result panel offers to delete the (temporary) link downloads.
@@ -474,7 +630,7 @@ app.whenReady().then(async () => {
     // Removing a download from the pool deletes its file too.
     discarded = []
     await setInput('.link-box-input', 'https://soundcloud.com/someone/track')
-    await click('.link-box-add')
+    await submitLink()
     await waitFor(() => js('Boolean(document.querySelector(".link-modal"))'), 'the link dialog did not open')
     await js(`document.querySelector('.link-modal button.link-choice').click()`)
     await waitFor(async () => (await js('document.querySelectorAll(".media-asset").length')) === poolWithDownloads, 'third download not added')
@@ -487,7 +643,7 @@ app.whenReady().then(async () => {
     // Convert to MP4 with a name: auto-saves to the converted-links folder under that name.
     exported = null
     await setInput('.link-box-input', 'https://youtu.be/named')
-    await click('.link-box-add')
+    await submitLink()
     await waitFor(() => js('Boolean(document.querySelector(".link-modal"))'), 'the link dialog did not open')
     await js(`document.querySelector('.link-choice-go').click()`)
     await waitFor(() => js('Boolean(document.querySelector(".link-name-step"))'), 'Save as did not ask for a name')
@@ -495,11 +651,14 @@ app.whenReady().then(async () => {
     await js(`document.querySelector('.link-name-input').form.requestSubmit()`)
     await waitFor(() => exported, 'named MP4 was not requested')
     assert.equal(exported.outputPath, path.join(work, 'converted', 'funny cat.mp4'))
+    await waitFor(() => js('document.querySelector(".converted-name")?.textContent === "funny cat.mp4"'), 'no splash for the named MP4')
+    await js(`Array.from(document.querySelectorAll('.converted-actions button')).find(button => button.textContent === 'Done').click()`)
+    await waitFor(() => js('!document.querySelector(".converted-modal")'), 'Done did not close the splash')
 
     // Escape on the name step closes the dialog without downloading.
     exported = null
     await setInput('.link-box-input', 'https://soundcloud.com/someone/other')
-    await click('.link-box-add')
+    await submitLink()
     await waitFor(() => js('Boolean(document.querySelector(".link-modal"))'), 'the link dialog did not open')
     await js(`document.querySelector('.link-choice-go').click()`)
     await waitFor(() => js('Boolean(document.querySelector(".link-name-step"))'), 'no name step')
@@ -509,7 +668,7 @@ app.whenReady().then(async () => {
 
     // MP3: choose a folder (remembered), name it, save there.
     await setInput('.link-box-input', 'https://soundcloud.com/someone/other')
-    await click('.link-box-add')
+    await submitLink()
     await waitFor(() => js('Boolean(document.querySelector(".link-modal"))'), 'the link dialog did not reopen')
     await js(`Array.from(document.querySelectorAll('[aria-label="Convert to"] button')).find(b => b.textContent === 'MP3').click()`)
     await js(`document.querySelector('.link-choice-go').click()`)
@@ -529,12 +688,16 @@ app.whenReady().then(async () => {
     await waitFor(() => exported, 'convert to MP3 was not requested')
     assert.equal(exported.mode, 'audio')
     assert.equal(exported.outputPath, path.join(work, 'music', 'my song.mp3'))
+    await waitFor(() => js('document.querySelector(".converted-name")?.textContent === "my song.mp3"'), 'no splash for the MP3')
+    await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+    await waitFor(() => js('!document.querySelector(".converted-modal")'), 'Escape did not close the splash')
+    assert.equal(revealed.length, 1, 'Done and Escape do not open the folder')
     assert.ok(!/clip4|clip5/.test(await js('Array.from(document.querySelectorAll(".media-asset"), a => a.textContent).join()')), 'conversions never land in the media pool')
     assert.equal((await ranges()).length, timelineBefore, 'converting does not touch the timeline')
 
     // MP4 picked while the MP3 folder differs: the step says where a sound-only link would go. Back returns.
     await setInput('.link-box-input', 'https://soundcloud.com/someone/third')
-    await click('.link-box-add')
+    await submitLink()
     await waitFor(() => js('Boolean(document.querySelector(".link-modal"))'), 'the link dialog did not open')
     await js(`Array.from(document.querySelectorAll('[aria-label="Convert to"] button')).find(b => b.textContent === 'MP4').click()`)
     await js(`document.querySelector('.link-choice-go').click()`)
@@ -563,17 +726,18 @@ app.whenReady().then(async () => {
       await waitFor(() => js('Boolean(document.querySelector(".clip-speed"))'), 'no 2x badge on the clip')
       const widthAfter = await js(`(() => { const c = Array.from(document.querySelectorAll('${pieceSelector}')).sort((a, b) => a.dataset.start - b.dataset.start)[0]; return c.getBoundingClientRect().width })()`)
       assert.ok(Math.abs(widthAfter - pieceBox.width / 2) < 3, `a 2x piece is half as long on the timeline: ${pieceBox.width} -> ${widthAfter}`)
-      assert.ok((await js('document.querySelector(".clip-properties").textContent')).includes('has no sound'), 'a silent source offers no gain control')
+      assert.equal(await count('.clip-properties .clip-volume'), 0, 'a silent source offers no gain control')
       // Gain is per clip and works the same on audio-track clips (MP3, WAV…).
       const musicBox = await rect('.clip-audio')
       await clickAt(musicBox.x + Math.min(20, musicBox.width / 2), musicBox.y + musicBox.height / 2)
-      await waitFor(() => js('Boolean(document.querySelector("[aria-label=\\"Adjust gain\\"]"))'), 'no gain control for the audio clip')
-      await js(`Array.from(document.querySelectorAll('[aria-label="Adjust gain"] button')).find(b => b.textContent === '+3 dB').click()`)
-      await waitFor(() => js('document.querySelector(".clip-volume-value").textContent === "+3.0 dB"'), 'gain did not change')
+      await waitFor(() => js('Boolean(document.querySelector(".clip-properties .clip-volume"))'), 'no gain control for the audio clip')
+      await js(`(() => { const slider = document.querySelector('.clip-volume'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(slider, '3'); slider.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+      await waitFor(() => js('document.querySelector(".clip-volume-value").textContent === "+3.0"'), 'gain did not change')
       // The boost reaches live playback through a Web Audio gain stage, and the file still loads.
       await waitFor(() => js('Array.from(document.querySelectorAll("audio")).some(a => a.dataset.gain === "1.413" && a.volume === 1)'), 'the preview is not boosted')
       assert.ok(await js('Array.from(document.querySelectorAll("audio")).every(a => !a.error)'), 'audio failed to load with CORS')
-      assert.ok(await js('Array.from(document.querySelectorAll("video")).every(v => !v.error && v.readyState >= 1)'), 'video failed to load with CORS')
+      // A layer mounts a second before its clip starts, so give a just-mounted video a moment to load.
+      await waitFor(() => js('Array.from(document.querySelectorAll("video")).every(v => !v.error && v.readyState >= 1)'), 'video failed to load with CORS')
       exported = null
       await js(`Array.from(document.querySelectorAll('.export-panel .prop-segment button')).find(button => button.textContent === 'MP4').click()`)
       await js(`Array.from(document.querySelectorAll('.export-panel button')).find(button => /Export MP4/.test(button.textContent)).click()`)
@@ -654,7 +818,7 @@ app.whenReady().then(async () => {
     nextImport = [logo]
     await click('[aria-label="Import media"]')
     const logoIndex = await (async () => { let index = -1; await waitFor(async () => (index = await js(`Array.from(document.querySelectorAll('.media-asset')).findIndex(a => a.textContent.includes('logo'))`)) >= 0, 'the PNG did not reach the pool'); return index })()
-    assert.equal(await js(`document.querySelectorAll('.media-asset')[${logoIndex}].querySelector('.media-asset-duration').textContent`), 'Image')
+    assert.equal(await js(`document.querySelectorAll('.media-asset')[${logoIndex}].querySelectorAll('.media-asset-duration').length`), 0, 'a still picture shows no duration')
     assert.ok(await js(`document.querySelectorAll('.media-asset')[${logoIndex}].querySelector('.media-asset-thumb img').src.startsWith('safe-file://')`), 'the picture is its own thumbnail')
     const videosBeforeImage = (await ranges()).length
     await js(`document.querySelectorAll('.media-asset')[${logoIndex}].dispatchEvent(new MouseEvent('dblclick', { bubbles:true }))`)
@@ -683,6 +847,44 @@ app.whenReady().then(async () => {
     await paste()
     assert.equal((await ranges()).length, videosBeforePaste + 1, 'plain text does not paste')
 
+    // A GIF dragged from Google Images, as Chrome hands it over: the result's /imgres link, the
+    // thumbnail's markup, no file. The full-size original is fetched and lands where it was dropped.
+    const browserDrop = (selector, fraction, data) => js(`(() => {
+      const transfer = new DataTransfer()
+      for (const [type, value] of Object.entries(${JSON.stringify(data)})) transfer.setData(type, value)
+      const lane = document.querySelector(${JSON.stringify(selector)}); const r = lane.getBoundingClientRect(); const x = r.left + r.width * ${fraction}, y = r.top + 8
+      const overEvent = new DragEvent('dragover', { bubbles:true, cancelable:true, dataTransfer:transfer, clientX:x, clientY:y })
+      lane.dispatchEvent(overEvent)
+      lane.dispatchEvent(new DragEvent('drop', { bubbles:true, cancelable:true, dataTransfer:transfer, clientX:x, clientY:y }))
+      return overEvent.defaultPrevented
+    })()`)
+    const original = 'https://media.tenor.com/abc/dance.gif'
+    const imgres = `https://www.google.com/imgres?imgurl=${encodeURIComponent(original)}&imgrefurl=${encodeURIComponent('https://tenor.com/view/dance')}`
+    const videosBeforeDrop = await clipsOn('.clip-video')
+    const accepted = await browserDrop('.track-video[data-track="0"]', 0.6, { 'text/uri-list': imgres, 'text/html': '<img src="https://encrypted-tbn0.gstatic.com/images?q=tbn:abc">' })
+    assert.ok(accepted, 'the timeline accepts a picture dragged from a browser')
+    await waitFor(async () => (await clipsOn('.clip-video')).length === videosBeforeDrop.length + 1, 'the dropped GIF did not land on the timeline')
+    assert.deepEqual(webFetches[0], { url: original, referrer: 'https://tenor.com/view/dance' }, 'the full-size original is fetched, not the thumbnail')
+    const droppedClip = (await clipsOn('.clip-video')).find(clip => !videosBeforeDrop.some(other => other.start === clip.start && other.track === clip.track))
+    assert.ok(droppedClip && droppedClip.track === 0, `the GIF lands on the track it was dropped on: ${JSON.stringify(droppedClip)}`)
+    const dropTime = await js(`(() => { const lane = document.querySelector('.track-video[data-track="0"]').getBoundingClientRect(), content = document.querySelector('.timeline-content').getBoundingClientRect(); return (lane.left + lane.width * 0.6 - content.left) / content.width })()`) * await span()
+    assert.ok(Math.abs(droppedClip.start - dropTime) < 0.75, `and where it was dropped: ${droppedClip.start} vs ${dropTime}`)
+    // If the site refuses, the thumbnail's address is tried next.
+    failWebFetch = original
+    await browserDrop('.track-video[data-track="0"]', 0.05, { 'text/uri-list': imgres, 'text/html': '<img src="https://encrypted-tbn0.gstatic.com/images?q=tbn:abc">' })
+    await waitFor(async () => (await clipsOn('.clip-video')).length === videosBeforeDrop.length + 2, 'a refused original did not fall back to the thumbnail')
+    assert.deepEqual(webFetches.slice(1).map(fetched => fetched.url), [original, 'https://encrypted-tbn0.gstatic.com/images?q=tbn:abc'])
+    failWebFetch = null
+    // A plain link dropped anywhere asks what to do with it, like pasting one.
+    await js(`(() => { const transfer = new DataTransfer(); transfer.setData('text/uri-list', 'https://youtu.be/dropped'); document.body.dispatchEvent(new DragEvent('drop', { bubbles:true, cancelable:true, dataTransfer:transfer })) })()`)
+    await waitFor(() => js('Boolean(document.querySelector(".link-modal"))'), 'a dropped link did not open the link dialog')
+    assert.ok((await js('document.querySelector(".link-modal").textContent')).includes('youtu'))
+    await js(`document.querySelector('.link-modal [aria-label="Close"]').click()`)
+    await waitFor(() => js('!document.querySelector(".link-modal")'), 'the link dialog did not close')
+    // Undo both dropped GIFs so the rest of the run sees the timeline it expects.
+    await click('[aria-label="Undo edit"]'); await click('[aria-label="Undo edit"]')
+    await waitFor(async () => (await clipsOn('.clip-video')).length === videosBeforeDrop.length, 'undo did not remove the dropped GIFs')
+
     // With only sound left on the timeline, MP3 is the only format.
     if (!await count('.clip-audio')) {
       const musicIndex = await js(`Array.from(document.querySelectorAll('.media-asset')).findIndex(a => a.textContent.includes('music'))`)
@@ -704,7 +906,12 @@ app.whenReady().then(async () => {
     assert.equal(exported.mode, 'audio')
 
     fs.writeFileSync(path.join(root, 'out/editor-ui.png'), (await contents.capturePage()).toPNG())
-    console.log('UI PASS: rename, trim/undo/redo, split, cross-track drag, snapping, anchored zoom, marquee, audio tracks, pool delete cascade, slim inspector, export shape, size check, link import, quick GIF, canvas size, video preview, temporary downloads, link dialog (pool / convert), link naming, MP3 folder, clip properties (speed, gain), text overlays, canvas snapping, copy/paste, image clips, pasted pictures, layer order, rotation, sound-only MP3, timeline headroom, track cap')
+    // The light theme, one click away in the header, and remembered.
+    await click('[aria-label="Light theme"]')
+    await waitFor(() => js(`document.querySelector('.app-shell').dataset.theme === 'light' && localStorage.getItem('daxil-theme') === 'light'`), 'the light theme did not apply')
+    await pause(400) // the colours fade over
+    fs.writeFileSync(path.join(root, 'out/editor-ui-light.png'), (await contents.capturePage()).toPNG())
+    console.log('UI PASS: rename, trim/undo/redo, split, cross-track drag, snapping, anchored zoom, marquee, audio tracks, pool delete cascade, slim inspector, export shape, size check, link import, quick GIF, canvas size, video preview, temporary downloads, link dialog (pool / convert), link naming, MP3 folder, conversion splash, clip properties (speed, gain), text overlays, canvas snapping, copy/paste, image clips, pasted pictures, browser drops, layer order, Layers panel, per-clip crop, zoom effect, rotation, corner/edge resize, sound-only MP3, timeline headroom, track cap')
     window.destroy()
     app.exit(0)
   } catch (error) {

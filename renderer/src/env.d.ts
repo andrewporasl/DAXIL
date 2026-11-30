@@ -5,6 +5,7 @@ import type { ExportOptions, FFmpegEvent, VideoMetadata, AppSettings, DownloadPr
 declare global {
   interface Window {
     electronAPI: {
+      platform: string
       openMedia: () => Promise<string[]>
       measureExport: (options: ExportOptions) => Promise<number>
       openFile: () => Promise<string | null>
@@ -29,6 +30,8 @@ declare global {
       cancelDownload: () => Promise<void>
       discardDownloads: (filePaths: string[]) => Promise<number>
       savePastedImage: (bytes: Uint8Array, type: string) => Promise<string>
+      fetchDroppedPicture: (url: string, referrer?: string) => Promise<string>
+      keepDroppedFiles: (filePaths: string[]) => Promise<string[]>
       makePreviewProxy: (filePath: string) => Promise<string>
       updateDownloader: () => Promise<string>
       getUpdateStatus: () => Promise<UpdateStatus>

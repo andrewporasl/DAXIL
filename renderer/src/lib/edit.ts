@@ -1,6 +1,6 @@
 import type { Clip, MediaAsset, TextStyle } from '../../../shared/types'
 import { clipDuration, clipSpeed } from '../../../shared/exportPlan.ts'
-import { clipRotation, normalizeDegrees } from '../../../shared/transform.ts'
+import { clipCrop, clipRotation, croppedAspect, isFullFrame, normalizeDegrees, pictureBox } from '../../../shared/transform.ts'
 
 export const MIN_CLIP_SECONDS = 0.1
 // Text has no source file, so it can be stretched up to this long.
@@ -10,6 +10,8 @@ export const DEFAULT_TEXT_SECONDS = 3
 export const DEFAULT_IMAGE_SECONDS = 5
 export const DEFAULT_TEXT: TextStyle = { content: 'Your text', font: 'sans', size: 0.08, color: '#ffffff', bold: true, italic: false, align: 'center', effect: 'shadow' }
 export const FULL_FRAME = { x: 0, y: 0, scale: 1, opacity: 1 }
+// "Fill" on an existing clip also gives a stretched picture back its own shape.
+export const FILL_FRAME = { ...FULL_FRAME, stretch: 1 }
 export const PIP_FRAME = { x: 0.58, y: 0.05, scale: 0.4, opacity: 1 }
 
 // Timeline length, after the clip's own speed. Source ranges stay in startSeconds/endSeconds.
@@ -204,6 +206,55 @@ export function toggleTrack(list: number[], track: number): number[] {
 
 const overlaps = (a: Clip, b: Clip) => a.kind === b.kind && a.track === b.track && a.timelineStart < clipEnd(b) - 1e-6 && b.timelineStart < clipEnd(a) - 1e-6
 
+// Crops one clip to the part of the frame inside `region` (fractions of the frame), so a single cut
+// can have its own crop. A full-frame clip then shows that part filling the frame, as a crop of the
+// whole export would; a picture-in-picture keeps that part where it was on screen. Crops compose, so
+// cropping again narrows the last one. Null when the region misses the picture or it is turned.
+// aspect is the source picture's height / width; frameAspect the frame's.
+export function cropClipTo(clip: Clip, region: { x: number; y: number; width: number; height: number }, aspect: number, frameAspect: number): Clip | null {
+  if (clip.kind !== 'video' || clipRotation(clip)) return null
+  const old = clipCrop(clip) ?? { x: 0, y: 0, width: 1, height: 1 }
+  const box = pictureBox(clip, croppedAspect(clip, aspect), frameAspect)
+  const left = Math.max(region.x, box.x), right = Math.min(region.x + region.width, box.x + box.width)
+  const top = Math.max(region.y, box.y), bottom = Math.min(region.y + region.height, box.y + box.height)
+  if (right - left < 0.005 || bottom - top < 0.005) return null
+  const u0 = (left - box.x) / box.width, u1 = (right - box.x) / box.width
+  const v0 = (top - box.y) / box.height, v1 = (bottom - box.y) / box.height
+  const round = (value: number) => Math.round(value * 1e6) / 1e6
+  const crop = { x: round(old.x + u0 * old.width), y: round(old.y + v0 * old.height), width: round((u1 - u0) * old.width), height: round((v1 - v0) * old.height) }
+  if (isFullFrame(clip)) return { ...clip, crop }
+  return { ...clip, crop, x: round(left), y: round(top), scale: round(right - left) }
+}
+
+export type Restack = 'front' | 'forward' | 'backward' | 'back'
+const sharesTime = (a: Clip, b: Clip) => a.timelineStart < clipEnd(b) - 1e-6 && b.timelineStart < clipEnd(a) - 1e-6
+
+// Moves a picture (or text) above or below the others of its kind on screen with it. Layer order is
+// track order, so this changes its track: it lands just past the layer it passes, and when that row is
+// taken a new row is opened there. With `time`, only the layers showing at that moment count, so the
+// order seen in the preview always changes; otherwise every layer the clip ever overlaps counts.
+export function restackClip(clips: Clip[], id: string, move: Restack, time?: number): Clip[] {
+  const clip = clips.find(item => item.id === id)
+  if (!clip || clip.kind === 'audio') return clips
+  const others = clips.filter(item => item.id !== id && item.kind === clip.kind)
+  const onScreen = (item: Clip) => time === undefined ? sharesTime(item, clip) : clipsAt([item], time).length > 0
+  const up = move === 'front' || move === 'forward'
+  const passing = others.filter(item => onScreen(item) && (up ? item.track > clip.track : item.track < clip.track)).map(item => item.track)
+  if (!passing.length) return clips
+  const target = move === 'front' || move === 'backward' ? Math.max(...passing) : Math.min(...passing)
+  const landing = up ? target + 1 : target - 1
+  if (landing >= 0 && !others.some(item => item.track === landing && sharesTime(item, clip))) return clips.map(item => item.id === id ? { ...item, track: landing } : item)
+  // Open a row: everything of this kind from the new row up moves up one.
+  const opened = up ? target + 1 : target
+  return clips.map(item => item.id === id ? { ...item, track: opened } : item.kind === clip.kind && item.track >= opened ? { ...item, track: item.track + 1 } : item)
+}
+
+// The pictures and text showing at `time`, top of the stack first. Text always draws above pictures.
+export function layersAt(clips: Clip[], time: number): Clip[] {
+  const order = (kind: Clip['kind']) => clipsAt(clips, time, kind).sort((a, b) => b.track - a.track)
+  return [...order('text'), ...order('video')]
+}
+
 // The lowest track at or above `track` where a clip of `length` fits at `time`.
 export function freeTrack(clips: Clip[], kind: Clip['kind'], time: number, length: number, track = 0): number {
   const probe = { kind, timelineStart: time, startSeconds: 0, endSeconds: length } as Clip
@@ -259,4 +310,73 @@ export function snapToCanvas(start: number, size: number, tolerance: number): { 
     }
   }
   return { offset: best.offset, guide: best.guide }
+}
+
+// ---------- resizing a picture by its handles ----------
+// A handle is where it sits on the box: x and y are -1 (left/top), 0 (middle) or 1 (right/bottom).
+export type ResizeHandle = { x: -1 | 0 | 1; y: -1 | 0 | 1 }
+export const RESIZE_HANDLES: Array<ResizeHandle & { name: string }> = [
+  { name: 'nw', x: -1, y: -1 }, { name: 'n', x: 0, y: -1 }, { name: 'ne', x: 1, y: -1 }, { name: 'e', x: 1, y: 0 },
+  { name: 'se', x: 1, y: 1 }, { name: 's', x: 0, y: 1 }, { name: 'sw', x: -1, y: 1 }, { name: 'w', x: -1, y: 0 }
+]
+// A box by its centre and size, in pixels of the frame (origin at its top-left), turned about its centre.
+export type PixelBox = { cx: number; cy: number; width: number; height: number }
+
+// The resize cursor for a handle on a box turned by some degrees.
+export function handleCursor(handle: ResizeHandle, degrees: number): string {
+  const angle = Math.atan2(handle.y, handle.x) * 180 / Math.PI + degrees
+  return ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'][((Math.round(angle / 45) % 4) + 4) % 4]
+}
+
+// Drag a handle to the pointer, as in Photoshop: the opposite corner or edge stays put. Corners keep
+// the picture's shape and edges stretch one side; `proportional` says which (Shift flips it). An
+// upright box's moving edges snap to the canvas edges and centre lines within `snap` pixels.
+export function resizeBox(box: PixelBox, degrees: number, handle: ResizeHandle, pointer: { x: number; y: number },
+  options: { proportional: boolean; frame: { width: number; height: number }; snap: number; min: number; maxWidth: number; maxHeight: number }
+): { box: PixelBox; guides: { x: number | null; y: number | null } } {
+  const radians = degrees * Math.PI / 180, cos = Math.cos(radians), sin = Math.sin(radians)
+  const toFrame = (x: number, y: number) => ({ x: x * cos - y * sin, y: x * sin + y * cos })
+  const offset = toFrame(-handle.x * box.width / 2, -handle.y * box.height / 2)
+  const anchor = { x: box.cx + offset.x, y: box.cy + offset.y }
+  // The pointer as seen from the anchor, in the box's own (unturned) directions.
+  const dx = pointer.x - anchor.x, dy = pointer.y - anchor.y
+  const local = { x: dx * cos + dy * sin, y: -dx * sin + dy * cos }
+  const corner = handle.x !== 0 && handle.y !== 0
+  let width = handle.x ? handle.x * local.x : box.width
+  let height = handle.y ? handle.y * local.y : box.height
+  // Scaling both sides alike: by how far the pointer pulls along the corner's diagonal, or along the edge.
+  const factor = () => corner
+    ? (width * box.width + height * box.height) / (box.width ** 2 + box.height ** 2)
+    : handle.x ? width / box.width : height / box.height
+  let k = options.proportional ? factor() : 1
+  const guides: { x: number | null; y: number | null } = { x: null, y: null }
+  if (!degrees && options.snap > 0) {
+    const near = (edge: number, size: number) => {
+      let best: { to: number; guide: number } | null = null, distance = options.snap
+      for (const guide of CANVAS_GUIDES) if (Math.abs(edge - guide * size) <= distance) { distance = Math.abs(edge - guide * size); best = { to: guide * size, guide } }
+      return best ? { ...best, distance } : null
+    }
+    const w = options.proportional ? k * box.width : width, h = options.proportional ? k * box.height : height
+    const sx = handle.x ? near(anchor.x + handle.x * w, options.frame.width) : null
+    const sy = handle.y ? near(anchor.y + handle.y * h, options.frame.height) : null
+    if (options.proportional) {
+      // One snapped side sets the size; the closer one wins.
+      if (sx && (!sy || sx.distance <= sy.distance)) { k = handle.x * (sx.to - anchor.x) / box.width; guides.x = sx.guide }
+      else if (sy) { k = handle.y * (sy.to - anchor.y) / box.height; guides.y = sy.guide }
+    } else {
+      if (sx) { width = handle.x * (sx.to - anchor.x); guides.x = sx.guide }
+      if (sy) { height = handle.y * (sy.to - anchor.y); guides.y = sy.guide }
+    }
+  }
+  if (options.proportional) {
+    const low = Math.max(options.min / box.width, options.min / box.height), high = Math.min(options.maxWidth / box.width, options.maxHeight / box.height)
+    k = Math.min(high, Math.max(low, k))
+    width = k * box.width; height = k * box.height
+  } else {
+    width = Math.min(options.maxWidth, Math.max(options.min, width))
+    height = Math.min(options.maxHeight, Math.max(options.min, height))
+  }
+  // The anchor stays; the centre is half the new size away from it.
+  const half = toFrame(handle.x * width / 2, handle.y * height / 2)
+  return { box: { cx: anchor.x + half.x, cy: anchor.y + half.y, width, height }, guides }
 }
