@@ -58,7 +58,8 @@ test('leftovers from older versions are cleared: the old pasted pictures folder 
     fs.mkdirSync(path.join(userData, 'Pasted images'), { recursive: true })
     fs.writeFileSync(path.join(userData, 'Pasted images', 'Pasted image 2026-11-01.png'), 'x')
     fs.writeFileSync(path.join(userData, 'config.json'), '{}')
-    fs.mkdirSync(path.join(tmp, 'daxil-downloads', 'run-1-x'), { recursive: true })
+    // A process number no system hands out, so the run is surely dead (1 is init on Linux and macOS).
+    fs.mkdirSync(path.join(tmp, 'daxil-downloads', 'run-2147483646-x'), { recursive: true })
     fs.mkdirSync(path.join(tmp, 'daxil-preview-old'), { recursive: true })
     fs.mkdirSync(path.join(tmp, 'daxil-preview-new'), { recursive: true })
     fs.writeFileSync(path.join(tmp, 'daxil_palette_123.png'), 'x')

@@ -1,5 +1,8 @@
 import type { ExportOptions, VideoMetadata, Clip } from './types'
 
+// The share of a compressed export's promised size that the encoder is asked for (see exportPlan).
+export const SIZE_MARGIN = 0.9
+
 export function clipHasSound(clip: Clip, options: Pick<ExportOptions, 'media' | 'mutedAudioTracks' | 'muteAudio'>, primaryAudioCodec: string): boolean {
   if (clip.kind === 'text' || options.muteAudio || clip.muted || clip.volume <= 0) return false
   if (clip.kind === 'audio') return !(options.mutedAudioTracks ?? []).includes(clip.track)
@@ -47,7 +50,9 @@ export function exportPlan(options: ExportOptions, primary: Pick<VideoMetadata, 
     }, 0)
     : primary.fileSizeBytes * (legacyRange[1] - legacyRange[0]) / Math.max(primary.durationSeconds, 0.001)
   const reduction = options.compressionLevel === 'none' ? 0 : Number(options.compressionLevel) / 100
-  const videoKbps = reduction ? Math.max(200, Math.floor(sourceBytes * (1 - reduction) * 8 / Math.max(duration, 0.001) / 1000 - audioKbps)) : null
+  // Aim a tenth under the promised size: x264 still lands a few percent over its target (more on some
+  // platforms' builds), and the MP4 container adds its own bytes.
+  const videoKbps = reduction ? Math.max(200, Math.floor(sourceBytes * (1 - reduction) * SIZE_MARGIN * 8 / Math.max(duration, 0.001) / 1000 - audioKbps)) : null
   const targetBytes = options.mode === 'gif' || (options.mode === 'video' && videoKbps === null) ? null : Math.round(((options.mode === 'audio' ? 0 : videoKbps ?? 0) + audioKbps) * 1000 / 8 * duration)
   return { duration, audio, audioKbps, videoKbps, targetBytes }
 }

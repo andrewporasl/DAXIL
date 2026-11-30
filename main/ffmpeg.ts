@@ -1,4 +1,4 @@
-import { exportPlan } from '../shared/exportPlan.ts'
+import { exportPlan, SIZE_MARGIN } from '../shared/exportPlan.ts'
 import { spawn, ChildProcess } from 'child_process'
 import * as path from 'path'
 import * as fs from 'fs'
@@ -164,7 +164,7 @@ export function buildFFmpegArgs(
     }
   } else if (reductionFactor > 0) {
     // bitrate-based compression
-    const targetSizeBytes = fileSizeBytes * (1 - reductionFactor)
+    const targetSizeBytes = fileSizeBytes * (1 - reductionFactor) * SIZE_MARGIN
     const vbr = calcVideoBitrateKbps(targetSizeBytes, effectiveDur)
     if (combinedVf) args.push('-vf', combinedVf)
     args.push('-c:v', 'libx264', '-preset', 'fast', '-b:v', `${vbr}k`, '-maxrate', `${vbr}k`, '-bufsize', `${vbr}k`)

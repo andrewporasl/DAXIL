@@ -33,7 +33,8 @@ test('real export: 27 reordered 1080p60 cuts of one file peak under 3 GB of memo
     const args = buildClipFFmpegArgs(options, metadata.fileSizeBytes, metadata.durationSeconds, 1920, 1080)
     const result = spawnSync(ffmpeg, ['-benchmark', ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
     assert.equal(result.status, 0, result.stderr.slice(-2000))
-    const reported = Number(/maxrss=(\d+)kB/.exec(result.stderr)?.[1])
+    // Older FFmpeg builds print kB, newer ones KiB.
+    const reported = Number(/maxrss=(\d+)\s*(?:kB|KiB)/.exec(result.stderr)?.[1])
     assert.ok(reported > 0, 'FFmpeg reports its peak memory')
     // FFmpeg multiplies getrusage's ru_maxrss by 1024; macOS already reports it in bytes.
     const peakGB = (process.platform === 'darwin' ? reported / 1024 : reported) / 1024 / 1024
