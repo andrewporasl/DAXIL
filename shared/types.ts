@@ -122,7 +122,11 @@ export interface ExportOptions {
   media?: MediaAsset[]
   project?: Project
   hiddenVideoTracks?: number[]
+  // Video tracks whose clips' own sound is silenced (their pictures still show).
+  mutedVideoTracks?: number[]
   mutedAudioTracks?: number[]
+  // Per-track gain on top of each clip's own, keyed by trackKey() ('v0', 'a1'). Missing means 1.
+  trackVolumes?: Record<string, number>
   hasAudio?: boolean
   trim: TrimRange
   crop: CropSelection

@@ -5,7 +5,7 @@ import type {
   CompressionLevel, ProgressEvent, CompletionEvent, FFmpegEvent, CropSelection, MediaAsset, Clip, Project, ExportOptions, DownloadProgress
 } from '../../shared/types'
 import MediaPool from './components/MediaPool'
-import { exportPlan, sliceTimeline, soundOnly } from '../../shared/exportPlan'
+import { exportPlan, sliceTimeline, soundOnly, trackKey } from '../../shared/exportPlan'
 import { errorText } from '../../shared/errorText'
 import Editor, { type SelectMode } from './components/Editor'
 import Inspector from './components/Inspector'
@@ -20,7 +20,7 @@ import ConvertedModal from './components/ConvertedModal'
 import SettingsModal from './components/SettingsModal'
 import PreviewModal, { type VideoPreview } from './components/PreviewModal'
 import Icon from './components/Icon'
-import { clipFromAsset, clipLength, compactTracks, DEFAULT_IMAGE_SECONDS, DEFAULT_TEXT_SECONDS, freeTrack, cropClipTo, insertAssets, layersAt, pasteClips, removeMedia, restackClip, selectClips, splitAt, textClip, timelineEnd, toggleTrack, type Placement, type Restack } from './lib/edit'
+import { clipFromAsset, clipLength, compactTracks, DEFAULT_IMAGE_SECONDS, DEFAULT_TEXT_SECONDS, freeTrack, cropClipTo, insertAssets, layersAt, pasteClips, removeMedia, remapTrackVolumes, restackClip, selectClips, setTrackVolume, splitAt, textClip, timelineEnd, toggleTrack, type Placement, type Restack } from './lib/edit'
 import { renderTextImages } from './lib/text'
 import { MEDIA_EXTENSIONS } from './lib/timeline'
 import { copiedGifAddress, dropPlan, isOutsideDrag, readDrop, type DropData } from './lib/drop'
@@ -72,6 +72,9 @@ export default function App() {
   const selectionAnchor = useRef<string | null>(null)
   const [hiddenVideoTracks, setHiddenVideoTracks] = useState<number[]>([])
   const [mutedAudioTracks, setMutedAudioTracks] = useState<number[]>([])
+  const [mutedVideoTracks, setMutedVideoTracks] = useState<number[]>([])
+  // Track levels on top of clip gains, keyed by trackKey(); like hide and mute they sit outside undo.
+  const [trackVolumes, setTrackVolumes] = useState<Record<string, number>>({})
   const [history, setHistory] = useState<Snapshot[]>([])
   const [future, setFuture] = useState<Snapshot[]>([])
   const [loadingMeta, setLoadingMeta] = useState(false)
@@ -142,7 +145,9 @@ export default function App() {
     if (nextClips !== proposed) {
       const follow = (kind: Clip['kind']) => (list: number[]) => [...new Set(list.map(track => remap(kind, track)))]
       setHiddenVideoTracks(follow('video'))
+      setMutedVideoTracks(follow('video'))
       setMutedAudioTracks(follow('audio'))
+      setTrackVolumes(levels => remapTrackVolumes(levels, proposed, remap))
     }
     setHistory(items => [...items, { clips, media, ...(cropBefore ? { crop: cropBefore } : {}) }])
     setFuture([])
@@ -218,7 +223,8 @@ export default function App() {
     const added: MediaAsset[] = []
     const placed: MediaAsset[] = []
     const failed: string[] = []
-    let currentProject = project
+    // With nothing left in the pool or on the timeline, the next import starts afresh and sets the frame again.
+    let currentProject = clips.length || media.length ? project : null
     try {
       for (const file of files) {
         const existing = media.find(item => item.metadata.filePath === file)
@@ -553,7 +559,7 @@ export default function App() {
   const source = media.find(asset => asset.kind === 'video' && !asset.metadata.still && !asset.metadata.loops) ?? media.find(asset => clips.some(clip => clip.mediaId === asset.id)) ?? media[0]
   const sourceMeta = project ? projectMetadata(project, source) : null
   const exportOptions: ExportOptions = {
-    mode: effectiveMode, inputPath: source?.metadata.filePath ?? '', outputDir, outputFileName: 'export', clips, media, project: project ?? undefined, hiddenVideoTracks, mutedAudioTracks,
+    mode: effectiveMode, inputPath: source?.metadata.filePath ?? '', outputDir, outputFileName: 'export', clips, media, project: project ?? undefined, hiddenVideoTracks, mutedVideoTracks, mutedAudioTracks, trackVolumes,
     hasAudio: source ? source.metadata.audioCodec !== 'none' : false, trim: { enabled: false, startSeconds: 0, endSeconds: 0 }, crop, compressionLevel, muteAudio, mp3Bitrate, gifScale, gifFps, playbackRate
   }
   const estimateKey = JSON.stringify(exportOptions)
@@ -676,7 +682,7 @@ export default function App() {
 
       <Editor
         project={project} media={media} clips={clips} selectedIds={selectedIds}
-        hiddenVideoTracks={hiddenVideoTracks} mutedAudioTracks={mutedAudioTracks} muteAudio={muteAudio}
+        hiddenVideoTracks={hiddenVideoTracks} mutedVideoTracks={mutedVideoTracks} mutedAudioTracks={mutedAudioTracks} trackVolumes={trackVolumes} muteAudio={muteAudio}
         crop={crop} currentTime={videoCurrentTime} playbackRate={playbackRate}
         canUndo={history.length > 0} canRedo={future.length > 0}
         onClipsChange={handleClipsChange} onSelect={handleSelect} onMarqueeSelect={handleMarqueeSelect} onClearSelection={handleClearSelection}
@@ -684,6 +690,8 @@ export default function App() {
         onUndo={handleUndo} onRedo={handleRedo}
         onInsertMedia={handleInsertMedia} onDropData={(drop, placement) => void dropIn(drop, placement)}
         onToggleVideoTrack={track => setHiddenVideoTracks(list => toggleTrack(list, track))} onToggleAudioTrack={track => setMutedAudioTracks(list => toggleTrack(list, track))}
+        onToggleVideoSound={track => setMutedVideoTracks(list => toggleTrack(list, track))}
+        onTrackVolumeChange={(kind, track, gain) => setTrackVolumes(levels => setTrackVolume(levels, trackKey(kind, track), gain))}
         onCropChange={handleCropChange} onProjectChange={handleProjectChange} onPlaybackRateChange={setPlaybackRate} onImport={handleImportMedia}
         mediaPanel={mediaPanel} inspector={inspector} timelineHeight={timelineHeight} onTimelineHeightChange={setTimelineHeight} previewPaths={previewPaths}
       />

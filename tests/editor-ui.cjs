@@ -377,8 +377,13 @@ app.whenReady().then(async () => {
     assert.equal(await count('.clip-video.is-selected'), 2, 'marquee selects clips on both tracks')
     await click('[aria-label="Remove clip"]')
     assert.equal((await ranges()).length, 0)
+    // An emptied timeline offers the way back in, as the empty screen did.
+    assert.equal(await count('.preview-empty [aria-label="Import media"]'), 1, 'removing the last clip brings back the import prompt')
+    // Hit-tested, not just present: the frame's layer box must not sit on top of it.
+    assert.ok(await js(`(() => { const button = document.querySelector('.preview-empty [aria-label="Import media"]'); const r = button.getBoundingClientRect(); return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) })()`), 'the import prompt is covered and cannot be clicked')
     await click('[aria-label="Undo edit"]')
     assert.equal((await ranges()).length, 2)
+    assert.equal(await count('.preview-empty'), 0, 'the prompt leaves once there are clips again')
 
     // Audio tracks: drop onto A1 and A2, move between them, trim, mute the track.
     await click('[aria-label="Import media"]')
@@ -403,6 +408,30 @@ app.whenReady().then(async () => {
     await click('[aria-label="Mute track A1"]')
     assert.equal(await count('.track-audio[data-track="0"].is-disabled'), 1)
     await click('[aria-label="Unmute track A1"]')
+
+    // Video tracks mute too: the picture stays, its sound goes.
+    await click('[aria-label="Mute track V1"]')
+    await waitFor(() => js('document.querySelectorAll(".layer video").length > 0 && Array.from(document.querySelectorAll(".layer video")).every(v => v.muted)'), 'muting V1 did not silence its video')
+    assert.equal(await count('.track-video[data-track="0"].is-disabled'), 0, 'a muted video track still shows')
+    await click('[aria-label="Unmute track V1"]')
+    await waitFor(() => js('Array.from(document.querySelectorAll(".layer video")).every(v => !v.muted)'), 'unmuting V1 did not restore its sound')
+
+    // Each track has its own level: the header shows it in dB and its popover sets it.
+    await click('[aria-label="Track A1 volume"]')
+    await waitFor(() => js('Boolean(document.querySelector(".track-level-popover"))'), 'the track volume popover did not open')
+    await js(`(() => { const slider = document.querySelector('.track-level-slider'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(slider, '-6'); slider.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    await waitFor(() => js('document.querySelector(\'[aria-label="Track A1 volume"]\').textContent === "−6"'), 'the A1 header does not show its new level')
+    await waitFor(() => js('Array.from(document.querySelectorAll(".track-audio[data-track=\'0\'] audio")).every(a => Math.abs(a.volume - 0.501) < 0.01)'), 'the A1 preview is not turned down')
+    assert.ok(await js('Array.from(document.querySelectorAll(".track-audio[data-track=\'1\'] audio")).every(a => a.volume === 1)'), 'A2 keeps its level')
+    exported = null
+    await js(`Array.from(document.querySelectorAll('.export-panel .prop-segment button')).find(button => button.textContent === 'MP4').click()`)
+    await js(`Array.from(document.querySelectorAll('.export-panel button')).find(button => /Export MP4/.test(button.textContent)).click()`)
+    await waitFor(() => exported, 'export with a track level was not requested')
+    assert.ok(Math.abs(exported.trackVolumes.a0 - 0.501) < 0.01, `the track level goes to the export: ${JSON.stringify(exported.trackVolumes)}`)
+    await click('.track-level-popover .track-level-value')
+    await waitFor(() => js('document.querySelector(\'[aria-label="Track A1 volume"]\').textContent === "0"'), 'reset did not return A1 to 0 dB')
+    await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); true`)
+    await waitFor(async () => await count('.track-level-popover') === 0, 'Escape did not close the track volume popover')
 
     // Pool delete cascades to the timeline (confirm is auto-accepted) and undoes as one step.
     const audioClipsBefore = await count('.clip-audio')

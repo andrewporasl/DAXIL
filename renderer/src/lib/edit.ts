@@ -204,6 +204,30 @@ export function toggleTrack(list: number[], track: number): number[] {
   return list.includes(track) ? list.filter(item => item !== track) : [...list, track].sort((a, b) => a - b)
 }
 
+// Track levels are kept only where they differ from 1 (0 dB).
+export function setTrackVolume(levels: Record<string, number>, key: string, gain: number): Record<string, number> {
+  const next = { ...levels }
+  if (!Number.isFinite(gain) || Math.abs(gain - 1) < 1e-6) delete next[key]
+  else next[key] = Math.max(0, gain)
+  return next
+}
+
+// Track levels follow their tracks when compactTracks renumbers them; a track left empty (and so
+// folded away) drops its level rather than pass it to a neighbour. Keys are trackKey()s: 'v0', 'a1'.
+export function remapTrackVolumes(levels: Record<string, number>, clips: Clip[], remap: (kind: Clip['kind'], track: number) => number): Record<string, number> {
+  const next: Record<string, number> = {}
+  let changed = false
+  for (const [key, gain] of Object.entries(levels)) {
+    const kind = key[0] === 'v' ? 'video' : key[0] === 'a' ? 'audio' : null
+    const track = Number(key.slice(1))
+    if (!kind || !Number.isInteger(track) || !clips.some(clip => clip.kind === kind && clip.track === track)) { changed = true; continue }
+    const moved = `${key[0]}${remap(kind, track)}`
+    if (moved !== key) changed = true
+    next[moved] = gain
+  }
+  return changed ? next : levels
+}
+
 const overlaps = (a: Clip, b: Clip) => a.kind === b.kind && a.track === b.track && a.timelineStart < clipEnd(b) - 1e-6 && b.timelineStart < clipEnd(a) - 1e-6
 
 // Crops one clip to the part of the frame inside `region` (fractions of the frame), so a single cut

@@ -10,7 +10,7 @@ import { clipEnd, clipLength, clipsAt, FILL_FRAME, handleCursor, maxTrackShift, 
 import { clipCrop, clipRotation, clipStretch, clipZoom, croppedAspect, isFullFrame, pictureBox, rotatedSize, zoomView } from '@shared/transform'
 import { drawText, layoutText } from '../lib/text'
 import { resumePreviewAudio, setPreviewGain } from '../lib/audioGain'
-import { clipSpeed } from '@shared/exportPlan'
+import { clipGain, clipSpeed, dbToGain, gainToDb, MAX_VOLUME_DB, MIN_VOLUME_DB, trackGain } from '@shared/exportPlan'
 import { assetName } from '../lib/media'
 import { anchoredScrollLeft, clampZoom, formatRulerTime, maxZoom, MEDIA_MIME, MIN_ZOOM, parseMediaIds, rectsIntersect, rulerStep, timelineHeadroom, visibleSpan, wheelZoomFactor } from '../lib/timeline'
 import { isOutsideDrag, readDrop, type DropData } from '../lib/drop'
@@ -23,7 +23,9 @@ interface Props {
   clips: Clip[]
   selectedIds: string[]
   hiddenVideoTracks: number[]
+  mutedVideoTracks: number[]
   mutedAudioTracks: number[]
+  trackVolumes: Record<string, number>
   muteAudio: boolean
   crop: CropSelection
   currentTime: number
@@ -48,6 +50,9 @@ interface Props {
   onDropData: (drop: { files: File[]; data: DropData }, placement: Placement) => void
   onToggleVideoTrack: (track: number) => void
   onToggleAudioTrack: (track: number) => void
+  /** Mutes or unmutes the sound of every clip on a video track. */
+  onToggleVideoSound: (track: number) => void
+  onTrackVolumeChange: (kind: 'video' | 'audio', track: number, gain: number) => void
   onCropChange: (crop: CropSelection) => void
   onProjectChange: (project: Project) => void
   onPlaybackRateChange: (rate: number) => void
@@ -88,6 +93,12 @@ const RULER_HEIGHT = 18
 const SPEED_OPTIONS = [0.25, 0.5, 1, 1.5, 2]
 
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value))
+// A gain in decibels for a label: −∞ at the bottom of the range, a sign on boosts.
+const formatDb = (db: number, digits: number) => {
+  if (db <= MIN_VOLUME_DB) return '−∞'
+  const text = Math.abs(db).toFixed(digits)
+  return Number(text) === 0 ? (0).toFixed(digits) : `${db > 0 ? '+' : '−'}${text}`
+}
 
 // A video clip's picture height over its width; the frame's own when the source size is unknown.
 const sourceAspect = (asset: MediaAsset | undefined, frameAspect: number) => asset && asset.metadata.width > 0 && asset.metadata.height > 0 ? asset.metadata.height / asset.metadata.width : frameAspect
@@ -100,8 +111,10 @@ const isActive = (clip: Clip, time: number) => time >= clip.timelineStart - 1e-6
 // their own sound unless muted. Elements mount a second early so the next cut has buffered.
 // Layers stack in track order whatever is selected, like the export, and sit inside the frame
 // box, which crops them as the export does. Their borders and handles are drawn by LayerFrames.
-function VideoLayer({ clip, asset, previewPath, bounds, frameAspect, time, playing, rate, muted, unzoomed, onPointerDown, onContextMenu }: {
+function VideoLayer({ clip, asset, previewPath, bounds, frameAspect, time, playing, rate, muted, gain, unzoomed, onPointerDown, onContextMenu }: {
   clip: Clip; asset?: MediaAsset; previewPath?: string; bounds: DisplayBounds; frameAspect: number; time: number; playing: boolean; rate: number; muted: boolean
+  /** The clip's gain times its track's. */
+  gain: number
   /** Show the whole picture, ignoring its zoom, while the zoom box is being edited. */
   unzoomed?: boolean
   onPointerDown: (event: React.PointerEvent<HTMLElement>) => void; onContextMenu: (event: React.MouseEvent<HTMLElement>) => void
@@ -116,7 +129,7 @@ function VideoLayer({ clip, asset, previewPath, bounds, frameAspect, time, playi
     const target = playbackTime(clip, asset, time)
     video.loop = length > 0
     video.playbackRate = clamp(rate * clipSpeed(clip), 0.0625, 16)
-    setPreviewGain(video, clip.volume)
+    setPreviewGain(video, gain)
     video.muted = muted || clip.muted
     // Measured around the loop, so a GIF that just wrapped isn't seen as a second out.
     const gap = Math.abs(video.currentTime - target)
@@ -124,7 +137,7 @@ function VideoLayer({ clip, asset, previewPath, bounds, frameAspect, time, playi
     if (!playing || !active) { video.pause(); if (drift > 0.05) video.currentTime = target; return }
     if (drift > 0.2) video.currentTime = target
     if (video.paused) void video.play().catch(() => {})
-  }, [clip, asset, time, playing, rate, muted, active])
+  }, [clip, asset, time, playing, rate, muted, gain, active])
   const aspect = pictureAspect(clip, asset, frameAspect)
   const full = isFullFrame(clip)
   const degrees = clipRotation(clip)
@@ -214,9 +227,9 @@ function TextOverlay({ clips, bounds, selectedIds, onPointerDown, onDoubleClick,
 }
 
 export default function Editor({
-  project, media, clips, selectedIds, hiddenVideoTracks, mutedAudioTracks, muteAudio, crop, currentTime, playbackRate, canUndo, canRedo,
+  project, media, clips, selectedIds, hiddenVideoTracks, mutedVideoTracks, mutedAudioTracks, trackVolumes, muteAudio, crop, currentTime, playbackRate, canUndo, canRedo,
   onClipsChange, onSelect, onMarqueeSelect, onClearSelection, onTimeUpdate, onSplit, onRemoveSelected, onDuplicate, onAddText, onRestack, onCropClip, onUndo, onRedo,
-  onInsertMedia, onDropData, onToggleVideoTrack, onToggleAudioTrack, onCropChange, onProjectChange, onPlaybackRateChange, onImport,
+  onInsertMedia, onDropData, onToggleVideoTrack, onToggleAudioTrack, onToggleVideoSound, onTrackVolumeChange, onCropChange, onProjectChange, onPlaybackRateChange, onImport,
   mediaPanel, inspector, timelineHeight, onTimelineHeightChange, previewPaths = {}
 }: Props) {
   const previewRef = useRef<HTMLDivElement>(null)
@@ -225,6 +238,8 @@ export default function Editor({
   const toolbarRef = useRef<HTMLDivElement>(null)
   const headersRef = useRef<HTMLDivElement>(null)
   const [openMenu, setOpenMenu] = useState<{ x: number; y: number; up: boolean; clip: Clip | null } | null>(null)
+  // The track volume popover, opened from a track header's level button.
+  const [levelMenu, setLevelMenu] = useState<{ kind: 'video' | 'audio'; track: number; x: number; y: number } | null>(null)
   const [zoom, setZoom] = useState(1)
   const zoomRef = useRef(1)
   const pendingAnchor = useRef<{ time: number; clientX: number } | null>(null)
@@ -801,6 +816,18 @@ export default function Editor({
     document.addEventListener('pointerdown', close)
     return () => document.removeEventListener('pointerdown', close)
   }, [openMenu])
+  useEffect(() => {
+    if (!levelMenu) return
+    const close = (event: PointerEvent) => { if (!(event.target as HTMLElement).closest('.track-level-popover, .track-level')) setLevelMenu(null) }
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); setLevelMenu(null) } }
+    document.addEventListener('pointerdown', close)
+    window.addEventListener('keydown', escape, true)
+    return () => { document.removeEventListener('pointerdown', close); window.removeEventListener('keydown', escape, true) }
+  }, [levelMenu])
+  // A track that empties loses its controls, so its popover closes too.
+  useEffect(() => {
+    if (levelMenu && !clips.some(clip => clip.kind === levelMenu.kind && clip.track === levelMenu.track)) setLevelMenu(null)
+  }, [clips, levelMenu])
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
@@ -833,20 +860,25 @@ export default function Editor({
   const trimming = gestureDraft?.trimming ?? null
   const laneGhost = dropHint
 
+  // Each track header's level button shows the track's gain in whole decibels and opens its slider.
+  const levelButton = (kind: 'video' | 'audio', track: number, name: string, muted: boolean) => {
+    const db = Math.max(MIN_VOLUME_DB, gainToDb(trackGain(kind, track, trackVolumes)))
+    const open = levelMenu?.kind === kind && levelMenu.track === track
+    return <button className={`track-level${Math.abs(db) >= 0.05 ? ' is-changed' : ''}${open ? ' is-open' : ''}${muted ? ' is-muted' : ''}`} aria-label={`Track ${name} volume`} aria-expanded={open}
+      title={`Track volume ${formatDb(db, 1)} dB · click to change`}
+      onClick={event => { const r = event.currentTarget.getBoundingClientRect(); setLevelMenu(open ? null : { kind, track, x: r.left, y: r.top - 6 }) }}>{formatDb(db, 0)}</button>
+  }
+
   return (
     <div className="editor-grid" style={{ '--timeline-height': `${timelineHeight}px` } as React.CSSProperties}>
       <aside className="panel panel-media">{mediaPanel}</aside>
 
       <section className="panel panel-preview">
-        <div ref={previewRef} className={`video-preview-frame${hasProject ? '' : ' is-empty'}`} onClick={() => { if (draggedLayer.current) { draggedLayer.current = false; return } if (hasProject) togglePlayback() }}>
-          {!hasProject && <div className="preview-empty" onClick={event => event.stopPropagation()}>
-            <button className="btn-primary" onClick={onImport} aria-label="Import media"><Icon name="plus" size={14} /><span>Import media</span></button>
-            <span className="preview-empty-hint">or drop files, or paste a link</span>
-          </div>}
+        <div ref={previewRef} className={`video-preview-frame${clips.length ? '' : ' is-empty'}`} onClick={() => { if (draggedLayer.current) { draggedLayer.current = false; return } if (hasProject) togglePlayback() }}>
           {displayBounds && <div className="frame-mask" style={{ left: displayBounds.left, top: displayBounds.top, width: displayBounds.width, height: displayBounds.height }} />}
           {displayBounds && <div className="frame-layers" style={{ left: displayBounds.left, top: displayBounds.top, width: displayBounds.width, height: displayBounds.height }}>
             {layers.map(clip => <VideoLayer key={clip.id} clip={clip} asset={assetFor(clip)} previewPath={previewPaths[assetFor(clip)?.metadata.filePath ?? '']} bounds={displayBounds} frameAspect={frameAspect}
-              time={currentTime} playing={isPlaying} rate={playbackRate} muted={muteAudio} unzoomed={zoomClip?.id === clip.id} onPointerDown={event => startLayerDrag(event, clip, 'move')} onContextMenu={event => openClipMenu(event, clip)} />)}
+              time={currentTime} playing={isPlaying} rate={playbackRate} muted={muteAudio || mutedVideoTracks.includes(clip.track)} gain={clipGain(clip, trackVolumes)} unzoomed={zoomClip?.id === clip.id} onPointerDown={event => startLayerDrag(event, clip, 'move')} onContextMenu={event => openClipMenu(event, clip)} />)}
           </div>}
           {displayBounds && texts.length > 0 && <TextOverlay clips={texts} bounds={displayBounds} selectedIds={selectedIds}
             onPointerDown={(event, clip) => startLayerDrag(event, clip, 'move')} onDoubleClick={clip => { onSelect(clip.id, 'replace'); focusText() }} onContextMenu={openClipMenu} />}
@@ -870,6 +902,11 @@ export default function Editor({
             return <ZoomOverlay rect={{ left: displayBounds.left + box.x * displayBounds.width, top: displayBounds.top + box.y * displayBounds.height, width: box.width * displayBounds.width, height: box.height * displayBounds.height }}
               zoom={clipZoom(zoomClip)} onChange={box => setClipZoom(box)} />
           })()}
+          {/* Shown whenever the timeline is empty, including after its last clip is removed, so there's always a way back in. */}
+          {!clips.length && !cropBoxStyle && <div className="preview-empty" onClick={event => event.stopPropagation()}>
+            <button className="btn-primary" onClick={onImport} aria-label="Import media"><Icon name="plus" size={14} /><span>Import media</span></button>
+            <span className="preview-empty-hint">{media.length ? 'or drag something from Media, drop files, or paste a link' : 'or drop files, or paste a link'}</span>
+          </div>}
           {hasProject && !isPlaying && duration > 0 && !trimming && !cropBoxStyle && tool !== 'zoom' && (
             <button className="preview-play" onClick={event => { event.stopPropagation(); togglePlayback() }} aria-label="Play preview" title={currentTime > 0 ? 'Resume' : 'Play'}><Icon name="play" size={22} /></button>
           )}
@@ -927,9 +964,15 @@ export default function Editor({
                 {videoTracks.map(track => {
                   const used = clips.some(clip => clip.kind === 'video' && clip.track === track)
                   const hidden = hiddenVideoTracks.includes(track)
-                  return <div key={`v${track}`} className={`track-header${hidden ? ' is-disabled' : ''}${used ? '' : ' is-empty'}`} style={{ height: rowHeight('video') + ROW_GAP }}>
-                    <span>V{track + 1}</span>
-                    {used && <button className="track-toggle" onClick={() => onToggleVideoTrack(track)} aria-label={`${hidden ? 'Show' : 'Hide'} track V${track + 1}`} title={hidden ? 'Show track' : 'Hide track'}>{hidden ? '○' : '●'}</button>}
+                  const silent = mutedVideoTracks.includes(track)
+                  const name = `V${track + 1}`
+                  return <div key={`v${track}`} className={`track-header${hidden ? ' is-disabled' : ''}${used ? '' : ' is-empty'}`} data-kind="video" data-track={track} style={{ height: rowHeight('video') + ROW_GAP }}>
+                    <span className="track-header-name">{name}</span>
+                    {used && <span className="track-header-controls">
+                      <button className={`track-toggle${hidden ? ' is-off' : ''}`} onClick={() => onToggleVideoTrack(track)} aria-pressed={hidden} aria-label={`${hidden ? 'Show' : 'Hide'} track ${name}`} title={hidden ? 'Show track' : 'Hide track'}><Icon name={hidden ? 'eye-off' : 'eye'} size={12} /></button>
+                      <button className={`track-toggle${silent ? ' is-off' : ''}`} onClick={() => onToggleVideoSound(track)} aria-pressed={silent} aria-label={`${silent ? 'Unmute' : 'Mute'} track ${name}`} title={silent ? 'Unmute track sound' : 'Mute track sound'}><Icon name={silent ? 'volume-off' : 'volume'} size={12} /></button>
+                      {levelButton('video', track, name, silent)}
+                    </span>}
                   </div>
                 })}
               </div>
@@ -937,9 +980,13 @@ export default function Editor({
                 {audioTracks.map(track => {
                   const used = clips.some(clip => clip.kind === 'audio' && clip.track === track)
                   const muted = mutedAudioTracks.includes(track)
-                  return <div key={`a${track}`} className={`track-header${muted ? ' is-disabled' : ''}${used ? '' : ' is-empty'}`} style={{ height: rowHeight('audio') + ROW_GAP }}>
-                    <span>A{track + 1}</span>
-                    {used && <button className="track-toggle" onClick={() => onToggleAudioTrack(track)} aria-label={`${muted ? 'Unmute' : 'Mute'} track A${track + 1}`} title={muted ? 'Unmute track' : 'Mute track'}>{muted ? '∅' : '♫'}</button>}
+                  const name = `A${track + 1}`
+                  return <div key={`a${track}`} className={`track-header${muted ? ' is-disabled' : ''}${used ? '' : ' is-empty'}`} data-kind="audio" data-track={track} style={{ height: rowHeight('audio') + ROW_GAP }}>
+                    <span className="track-header-name">{name}</span>
+                    {used && <span className="track-header-controls">
+                      <button className={`track-toggle${muted ? ' is-off' : ''}`} onClick={() => onToggleAudioTrack(track)} aria-pressed={muted} aria-label={`${muted ? 'Unmute' : 'Mute'} track ${name}`} title={muted ? 'Unmute track' : 'Mute track'}><Icon name={muted ? 'volume-off' : 'volume'} size={12} /></button>
+                      {levelButton('audio', track, name, muted)}
+                    </span>}
                   </div>
                 })}
               </div>
@@ -979,11 +1026,11 @@ export default function Editor({
                   onClipContextMenu={(clip, x, y) => { if (!selectedIds.includes(clip.id)) onSelect(clip.id, 'replace'); setOpenMenu({ x, y, up: false, clip }) }} />}
                 <Tracks kind="video" tracks={videoTracks} clips={displayClips.filter(clip => clip.kind === 'video')} media={media} span={renderSpan} selectedIds={selectedIds}
                   disabledTracks={hiddenVideoTracks} draggingIds={gestureDraft && !gestureDraft.trimming ? Object.keys(gestureDraft.clips) : []} dropHint={laneGhost}
-                  time={currentTime} playing={isPlaying} rate={playbackRate} muteAll={muteAudio}
+                  time={currentTime} playing={isPlaying} rate={playbackRate} muteAll={muteAudio} trackVolumes={trackVolumes}
                   onClipPointerDown={onClipPointerDown} onClipContextMenu={(clip, x, y) => { if (!selectedIds.includes(clip.id)) onSelect(clip.id, 'replace'); setOpenMenu({ x, y, up: false, clip }) }} />
                 <Tracks kind="audio" tracks={audioTracks} clips={displayClips.filter(clip => clip.kind === 'audio')} media={media} span={renderSpan} selectedIds={selectedIds}
                   disabledTracks={mutedAudioTracks} draggingIds={gestureDraft && !gestureDraft.trimming ? Object.keys(gestureDraft.clips) : []} dropHint={laneGhost}
-                  time={currentTime} playing={isPlaying} rate={playbackRate} muteAll={muteAudio}
+                  time={currentTime} playing={isPlaying} rate={playbackRate} muteAll={muteAudio} trackVolumes={trackVolumes}
                   onClipPointerDown={onClipPointerDown} onClipContextMenu={(clip, x, y) => { if (!selectedIds.includes(clip.id)) onSelect(clip.id, 'replace'); setOpenMenu({ x, y, up: false, clip }) }} />
                 {duration > 0 && <div className="timeline-end" style={{ left: `${duration / renderSpan * 100}%` }} title="End of export: the last clip" />}
                 {gestureDraft?.snapped !== null && gestureDraft?.snapped !== undefined && <div className="timeline-snap" style={{ left: `${gestureDraft.snapped / renderSpan * 100}%` }} />}
@@ -1018,6 +1065,27 @@ export default function Editor({
           <span className="timeline-menu-divider" />
           <button role="menuitem" onClick={() => { onRemoveSelected(); setOpenMenu(null) }}>Remove</button>
         </div>}
+        {levelMenu && (() => {
+          const { kind, track } = levelMenu
+          const name = `${kind === 'video' ? 'V' : 'A'}${track + 1}`
+          const muted = (kind === 'video' ? mutedVideoTracks : mutedAudioTracks).includes(track)
+          const db = Math.max(MIN_VOLUME_DB, gainToDb(trackGain(kind, track, trackVolumes)))
+          const setDb = (value: number) => {
+            const next = Math.round(clamp(value, MIN_VOLUME_DB, MAX_VOLUME_DB) * 10) / 10
+            onTrackVolumeChange(kind, track, Math.abs(next) < 0.05 ? 1 : dbToGain(next))
+          }
+          return <div className="timeline-popover track-level-popover" role="dialog" aria-label={`${name} track volume`} style={{ left: levelMenu.x, top: levelMenu.y, transform: 'translateY(-100%)' }}>
+            <div className="track-level-title">{name} volume</div>
+            <div className="track-level-row">
+              <button className={`clip-mute${muted ? ' is-on' : ''}`} onClick={() => kind === 'video' ? onToggleVideoSound(track) : onToggleAudioTrack(track)} aria-pressed={muted} aria-label={muted ? `Unmute track ${name}` : `Mute track ${name}`} title={muted ? 'Unmute track' : 'Mute track'}>
+                <Icon name={muted ? 'volume-off' : 'volume'} size={14} />
+              </button>
+              <input className="track-level-slider" type="range" min={MIN_VOLUME_DB} max={MAX_VOLUME_DB} step={0.5} value={db} disabled={muted} aria-label={`Track ${name} gain in decibels`}
+                onChange={event => setDb(Number(event.target.value))} onDoubleClick={() => setDb(0)} />
+              <button className="clip-volume-value track-level-value" onClick={() => setDb(0)} disabled={muted} title="Reset to 0 dB">{formatDb(db, 1)}</button>
+            </div>
+          </div>
+        })()}
       </section>
     </div>
   )

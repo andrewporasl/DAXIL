@@ -3,9 +3,12 @@ import type { ExportOptions, VideoMetadata, Clip } from './types'
 // The share of a compressed export's promised size that the encoder is asked for (see exportPlan).
 export const SIZE_MARGIN = 0.9
 
-export function clipHasSound(clip: Clip, options: Pick<ExportOptions, 'media' | 'mutedAudioTracks' | 'muteAudio'>, primaryAudioCodec: string): boolean {
-  if (clip.kind === 'text' || options.muteAudio || clip.muted || clip.volume <= 0) return false
+export type SoundOptions = Pick<ExportOptions, 'media' | 'mutedAudioTracks' | 'mutedVideoTracks' | 'trackVolumes' | 'muteAudio'>
+
+export function clipHasSound(clip: Clip, options: SoundOptions, primaryAudioCodec: string): boolean {
+  if (clip.kind === 'text' || options.muteAudio || clip.muted || clipGain(clip, options.trackVolumes) <= 0) return false
   if (clip.kind === 'audio') return !(options.mutedAudioTracks ?? []).includes(clip.track)
+  if ((options.mutedVideoTracks ?? []).includes(clip.track)) return false
   const codec = options.media?.find(asset => asset.id === clip.mediaId)?.metadata.audioCodec ?? primaryAudioCodec
   return codec !== 'none'
 }
@@ -16,6 +19,16 @@ export const MAX_VOLUME_DB = 12
 export const MAX_VOLUME = 10 ** (MAX_VOLUME_DB / 20)
 export const gainToDb = (gain: number): number => gain > 0 ? 20 * Math.log10(gain) : -Infinity
 export const dbToGain = (db: number): number => db <= MIN_VOLUME_DB ? 0 : 10 ** (db / 20)
+
+// Each video and audio track has its own level, applied on top of its clips' gains.
+export const trackKey = (kind: Clip['kind'], track: number): string => `${kind === 'video' ? 'v' : kind === 'audio' ? 'a' : 't'}${track}`
+export function trackGain(kind: Clip['kind'], track: number, trackVolumes?: Record<string, number>): number {
+  if (kind === 'text') return 1
+  const gain = trackVolumes?.[trackKey(kind, track)]
+  return typeof gain === 'number' && Number.isFinite(gain) ? Math.max(0, Math.min(MAX_VOLUME, gain)) : 1
+}
+// What a clip is played at: its own gain times its track's.
+export const clipGain = (clip: Clip, trackVolumes?: Record<string, number>): number => clip.volume * trackGain(clip.kind, clip.track, trackVolumes)
 
 export const MIN_CLIP_SPEED = 0.1
 export const MAX_CLIP_SPEED = 16

@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from 'react'
 import type { Clip, MediaAsset } from '@shared/types'
 import { clipLength } from '../lib/edit'
 import { assetName } from '../lib/media'
-import { clipSpeed } from '@shared/exportPlan'
+import { clipGain, clipSpeed } from '@shared/exportPlan'
 import { setPreviewGain } from '../lib/audioGain'
 
 export const VIDEO_ROW = 44
@@ -27,6 +27,7 @@ interface Props {
   playing: boolean
   rate: number
   muteAll: boolean
+  trackVolumes?: Record<string, number>
   onClipPointerDown: ClipPointerHandler
   onClipContextMenu: (clip: Clip, x: number, y: number) => void
   onClipDoubleClick?: (clip: Clip) => void
@@ -42,13 +43,13 @@ function LoopMarks({ clip, length }: { clip: Clip; length: number }) {
   return <>{marks.map(left => <span key={left} className="clip-loop" style={{ left: `${left}%` }} />)}</>
 }
 
-function AudioLayer({ clip, asset, time, playing, rate, muted }:{ clip: Clip; asset?: MediaAsset; time: number; playing: boolean; rate: number; muted: boolean }) {
+function AudioLayer({ clip, asset, time, playing, rate, muted, gain }:{ clip: Clip; asset?: MediaAsset; time: number; playing: boolean; rate: number; muted: boolean; gain: number }) {
   const ref = useRef<HTMLAudioElement>(null)
   useEffect(() => {
     const audio = ref.current
     if (!audio) return
     const position = time - clip.timelineStart
-    setPreviewGain(audio, clip.volume)
+    setPreviewGain(audio, gain)
     audio.muted = muted || clip.muted
     audio.playbackRate = Math.max(0.0625, Math.min(16, rate * clipSpeed(clip)))
     if (position < 0 || position >= clipLength(clip) || !playing) audio.pause()
@@ -57,13 +58,13 @@ function AudioLayer({ clip, asset, time, playing, rate, muted }:{ clip: Clip; as
       if (Math.abs(audio.currentTime - target) > 0.15) audio.currentTime = target
       if (audio.paused) void audio.play().catch(() => {})
     }
-  }, [clip, time, playing, rate, muted])
+  }, [clip, time, playing, rate, muted, gain])
   return <audio ref={ref} crossOrigin="anonymous" src={asset ? `safe-file://video?path=${encodeURIComponent(asset.metadata.filePath)}` : undefined} preload="auto" />
 }
 
 // Rows of free-positioned clips for one kind of track. Pointer logic lives in the Editor,
 // which owns snapping, cross-track moves and the viewport.
-export default function Tracks({ kind, tracks, clips, media, span, selectedIds, disabledTracks, draggingIds, dropHint, time, playing, rate, muteAll, onClipPointerDown, onClipContextMenu, onClipDoubleClick }: Props) {
+export default function Tracks({ kind, tracks, clips, media, span, selectedIds, disabledTracks, draggingIds, dropHint, time, playing, rate, muteAll, trackVolumes, onClipPointerDown, onClipContextMenu, onClipDoubleClick }: Props) {
   const height = rowHeight(kind)
   return <div className={`tracks tracks-${kind}`}>
     {tracks.map(track => {
@@ -83,7 +84,7 @@ export default function Tracks({ kind, tracks, clips, media, span, selectedIds, 
             title={kind === 'text' ? `${name} · ${clipLength(clip).toFixed(2)}s · drag to move, edges to change length, double-click to edit` : `${name} · ${clip.startSeconds.toFixed(2)}–${clip.endSeconds.toFixed(2)}s · drag to move, edges to trim, right-click for actions`}>
             {kind === 'video' && asset?.thumbnail && <div className="clip-thumb" style={{ backgroundImage: `url("${asset.thumbnail}")` }} />}
             {kind === 'video' && asset?.metadata.loops && <LoopMarks clip={clip} length={asset.metadata.durationSeconds} />}
-            {kind === 'audio' && <AudioLayer clip={clip} asset={asset} time={time} playing={playing} rate={rate} muted={muteAll || disabled} />}
+            {kind === 'audio' && <AudioLayer clip={clip} asset={asset} time={time} playing={playing} rate={rate} muted={muteAll || disabled} gain={clipGain(clip, trackVolumes)} />}
             <span className="clip-trim start" data-edge="start" />
             <span className="clip-name">{clip.muted && kind === 'audio' ? '∅ ' : ''}{kind === 'text' ? <><b className="clip-text-glyph">T</b>{name}</> : assetName(asset)}</span>
             {clip.crop && <span className="clip-flag" title="Cropped on its own">Crop</span>}

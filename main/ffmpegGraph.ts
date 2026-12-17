@@ -1,5 +1,5 @@
 import type { Clip, ExportOptions } from '../shared/types'
-import { clipDuration, clipHasSound, clipSpeed, MAX_CLIP_SPEED, MAX_VOLUME, MIN_CLIP_SPEED, timelineSpan } from '../shared/exportPlan.ts'
+import { clipDuration, clipGain, clipHasSound, clipSpeed, MAX_CLIP_SPEED, MAX_VOLUME, MIN_CLIP_SPEED, timelineSpan } from '../shared/exportPlan.ts'
 import { clipCrop, clipRotation, clipStretch, clipZoom, croppedAspect, isFullFrame, rotatedSize, zoomExpressions } from '../shared/transform.ts'
 
 // atempo only takes 0.5–2 per stage, so bigger changes are chained. Pitch is kept.
@@ -44,6 +44,9 @@ export function buildTimelineGraph(
   if (duration <= 0) throw new Error('Add at least one clip before exporting.')
   const filters: string[] = []
   const fix = (value: number) => value.toFixed(3)
+  for (const gain of Object.values(options.trackVolumes ?? {})) {
+    if (typeof gain !== 'number' || !Number.isFinite(gain) || gain < 0 || gain > MAX_VOLUME + 1e-6) throw new Error('A track has an invalid volume.')
+  }
   for (const clip of clips) {
     if (clip.kind === 'text') {
       if (!(clip.endSeconds - clip.startSeconds >= 0.05) || !Number.isFinite(clip.timelineStart) || clip.timelineStart < 0) throw new Error('A text clip has an invalid length.')
@@ -133,7 +136,7 @@ export function buildTimelineGraph(
     filters.push(`anullsrc=r=48000:cl=stereo,atrim=duration=${fix(duration)}[asilence]`)
     sounding.forEach((clip, index) => {
       const tempo = clipSpeed(clip) === 1 ? '' : `,${atempoChain(clipSpeed(clip))}`
-      filters.push(`[${sources.input(clip, 'a')}:a]asetpts=PTS-STARTPTS${tempo},aresample=48000,aformat=channel_layouts=stereo,volume=${clip.volume},adelay=${Math.round(clip.timelineStart * 1000)}:all=1[a${index}]`)
+      filters.push(`[${sources.input(clip, 'a')}:a]asetpts=PTS-STARTPTS${tempo},aresample=48000,aformat=channel_layouts=stereo,volume=${Number(clipGain(clip, options.trackVolumes).toFixed(6))},adelay=${Math.round(clip.timelineStart * 1000)}:all=1[a${index}]`)
       labels.push(`[a${index}]`)
     })
     filters.push(`${labels.join('')}amix=inputs=${labels.length}:duration=first:normalize=0,alimiter=limit=0.95:level=0:latency=1,atrim=duration=${fix(duration)}[acat]`)

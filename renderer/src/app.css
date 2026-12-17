@@ -657,7 +657,8 @@ label {
 .video-preview { width: 100%; height: 100%; object-fit: contain; display: block; cursor: pointer; }
 /* Before there's a project the frame is just a drop target, so it takes the theme's surface instead of video black. */
 .video-preview-frame.is-empty { background: var(--panel-2); }
-.preview-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+/* Above the frame's layer box (z-index 4) and text canvas, which still cover the frame once a project exists. */
+.preview-empty { position: absolute; inset: 0; z-index: 8; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
 .preview-empty-hint { color: var(--text-dim); font-size: 11px; }
 
 /* timeline panel */
@@ -665,12 +666,24 @@ label {
 .timeline-resize:hover::after, .timeline-resize:active::after { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 1px; background: var(--accent); }
 .timeline-shell { display: flex; flex: 1; min-height: 0; }
 .panel-timeline .timeline-toolbar { display: none; }
-.track-headers-clip { position: relative; width: 40px; flex-shrink: 0; overflow: hidden; border-right: 1px solid var(--border); background: var(--panel-2); }
+.track-headers-clip { position: relative; width: 100px; flex-shrink: 0; overflow: hidden; border-right: 1px solid var(--border); background: var(--panel-2); }
 .track-headers { position: absolute; left: 0; right: 0; top: 0; will-change: transform; }
 .track-header { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 8px; color: var(--text-muted); font-size: 10px; font-weight: 700; letter-spacing: 0.06em; }
 .track-header-ruler { margin-bottom: 4px; border-bottom: 1px solid var(--border); }
-.track-header.is-disabled { opacity: 0.45; }
-.track-toggle { padding: 0; border: 0; background: transparent; color: var(--accent-hover); font-size: 10px; line-height: 1; cursor: pointer; }
+.track-header.is-disabled .track-header-name { opacity: 0.45; }
+.track-toggle { display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--accent-hover); font-size: 10px; line-height: 1; cursor: pointer; }
+.track-toggle:hover { background: var(--panel-3); }
+.track-toggle.is-off { color: var(--danger); }
+.track-header-name { flex-shrink: 0; }
+.track-header-controls { display: flex; align-items: center; gap: 1px; }
+.track-level { width: 30px; height: 18px; padding: 0 2px; border: 1px solid transparent; border-radius: 3px; background: transparent; color: var(--text-dim); font-family: var(--mono); font-size: 9px; font-variant-numeric: tabular-nums; text-align: center; cursor: pointer; }
+.track-level:hover, .track-level.is-open { border-color: var(--border-strong); color: var(--text); }
+.track-level.is-changed { color: var(--accent-hover); }
+.track-level.is-muted { text-decoration: line-through; }
+.track-level-popover { flex-direction: column; align-items: stretch; gap: 8px; width: 240px; padding: 10px 12px; }
+.track-level-title { color: var(--text-muted); font-size: 11px; font-weight: 600; }
+.track-level-row { display: flex; align-items: center; gap: 8px; }
+.track-level-popover .track-level-slider { flex: 1; min-width: 0; height: 18px; margin: 0; padding: 0; border: 0; background: transparent; accent-color: var(--accent); }
 .timeline-viewport { position: relative; flex: 1; min-width: 0; overflow: auto; border: 0; border-radius: 0; background: var(--panel); }
 .timeline-viewport::-webkit-scrollbar { height: 6px; width: 6px; }
 .timeline-viewport::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 0; }

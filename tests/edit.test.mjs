@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { clipEnd, clipLength, sourceTimeAt, clipsAt, freeTrack, snapToCanvas, insertAssets, pasteClips, sourceDuration, textClip, TEXT_SOURCE_SECONDS, moveClips, primaryClipAt, removeMedia, selectClips, snapTargets, snapTime, splitAt, timelineEnd, trackCount, trimEdge, updateClipRange } from '../renderer/src/lib/edit.ts'
 import { isNewerVersion } from '../shared/version.ts'
-import { dbToGain, gainToDb } from '../shared/exportPlan.ts'
+import { clipGain, dbToGain, gainToDb, MAX_VOLUME, trackGain, trackKey } from '../shared/exportPlan.ts'
+import { compactTracks, remapTrackVolumes, setTrackVolume } from '../renderer/src/lib/edit.ts'
 import { anchoredScrollLeft, clampZoom, formatRulerTime, parseMediaIds, rulerStep, wheelZoomFactor } from '../renderer/src/lib/timeline.ts'
 
 const clip = (over = {}) => ({ id: 'c', mediaId: 'a', kind: 'video', track: 0, timelineStart: 0, startSeconds: 0, endSeconds: 4, x: 0, y: 0, scale: 1, opacity: 1, volume: 1, muted: false, ...over })
@@ -200,4 +201,24 @@ test('clip gain converts between decibels and linear volume', () => {
   assert.ok(Math.abs(dbToGain(12) - 3.981) < 1e-3)
   assert.equal(dbToGain(-40), 0, 'the bottom of the range is silence')
   assert.equal(gainToDb(0), -Infinity)
+})
+
+test('track levels multiply clip gains and follow their tracks', () => {
+  assert.equal(trackKey('video', 0), 'v0')
+  assert.equal(trackKey('audio', 2), 'a2')
+  const levels = setTrackVolume({}, 'a1', 0.5)
+  assert.deepEqual(levels, { a1: 0.5 })
+  assert.deepEqual(setTrackVolume(levels, 'a1', 1), {}, '0 dB is not stored')
+  assert.equal(trackGain('audio', 1, levels), 0.5)
+  assert.equal(trackGain('audio', 0, levels), 1, 'other tracks are untouched')
+  assert.equal(trackGain('video', 1, levels), 1, 'video and audio tracks are separate')
+  assert.equal(trackGain('video', 0, { v0: 99 }), MAX_VOLUME, 'levels are capped')
+  assert.equal(clipGain(clip({ kind: 'audio', track: 1, volume: 2 }), levels), 1)
+
+  // A2's clip drops to A1 once A1 empties: A2's level comes along, and the emptied A1's is dropped.
+  const proposed = [clip({ id: 'x', kind: 'audio', track: 1 })]
+  const { remap } = compactTracks(proposed)
+  assert.deepEqual(remapTrackVolumes({ a0: 0.25, a1: 2, v0: 0.5 }, proposed, remap), { a0: 2 })
+  const kept = { a0: 0.25 }
+  assert.equal(remapTrackVolumes(kept, [clip({ kind: 'audio', track: 0 })], compactTracks([clip({ kind: 'audio', track: 0 })]).remap), kept, 'unchanged levels keep their identity')
 })
